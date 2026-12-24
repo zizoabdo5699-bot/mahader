@@ -202,7 +202,8 @@ input,select,textarea{font-family:inherit;font-size:16px;color:var(--ink)}
 .lb-x{background:rgba(255,255,255,.14);border:0;color:#fff;width:40px;height:40px;border-radius:12px;font-size:18px;display:grid;place-items:center}
 .lb-stage{flex:1;display:grid;place-items:center;overflow:hidden;padding:0 10px 24px;min-height:0}
 .lb-stage img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;transition:transform .12s ease-out}
-.lb-nav{position:absolute;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.22);border:1px solid rgba(255,255,255,.25);color:#fff;
-  width:46px;height:46px;border-radius:50%;font-size:24px;display:grid;place-items:center;z-index:2}
+.lb-nav{position:absolute;top:50%;transform:translateY(-50%);background:rgba(255,255,255,.92);border:0;color:#2b2b26;
+  width:46px;height:46px;border-radius:50%;font-size:24px;display:grid;place-items:center;z-index:2;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+.lb-nav:active{transform:translateY(-50%) scale(.94)}
 .lb-nav.prev{right:10px}
 .lb-nav.next{left:10px}
