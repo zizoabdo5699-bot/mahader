@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>محاضر استلام الطلبيات — أبو السيد</title>
+<meta name="theme-color" content="#3f4038">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app"></div>
+<div id="toast" class="toast" hidden></div>
+<div id="busy" class="busy" hidden><div class="busy-box"><div class="spinner"></div><span id="busyText">لحظة…</span></div></div>
+
+<style id="print-css">
+/* ===== ورقة المحضر — A4 أفقي مطابقة للورقة ===== */
+.sheet{width:297mm;height:210mm;background:#fff;color:#1b1b18;font-family:'NaskhDoc','Noto Naskh Arabic','Traditional Arabic',serif;
+  display:flex;flex-direction:column;padding:7mm 9mm 5mm;box-sizing:border-box;position:relative;overflow:hidden;direction:rtl}
+.sheet *{box-sizing:border-box}
+.sheet .lh{display:flex;justify-content:space-between;align-items:flex-start}
+.sheet .co-name{font-size:17pt;font-weight:700;line-height:1.05}
+.sheet .co-dept{font-size:9pt;line-height:1.6}
+.sheet .lh-l{font-size:9.5pt;text-align:left;line-height:1.75;padding-top:1mm}
+.sheet .lh-l .fill{display:inline-block;min-width:40mm;border-bottom:1px solid #55524a;padding:0 2mm 1.8mm;text-align:center;font-size:10pt;line-height:1.2;vertical-align:baseline}
+.sheet .band{background:#4d4b40;color:#fff;text-align:center;font-size:15pt;font-weight:700;padding:1.6mm 0 2.2mm;margin-top:2mm;letter-spacing:.2px}
+.sheet .band-grey{height:3.6mm;background:#8f8a78;margin-top:1mm}
+.sheet .band-light{height:3.6mm;background:#d6d2c6;margin-top:1mm;margin-bottom:2mm}
+.sheet .hdr{display:grid;grid-template-columns:1fr 1fr 1fr;border:1px solid #8a8574;margin:1.2mm 0 2mm}
+.sheet .hdr-cell{display:flex;align-items:stretch;border-left:1px solid #8a8574;min-height:8.4mm}
+.sheet .hdr-cell:last-child{border-left:0}
+.sheet .hdr-cell .lbl{background:#eeebe3;font-size:8.4pt;font-weight:700;padding:1mm 1.6mm;display:flex;align-items:center;white-space:nowrap;border-left:1px solid #8a8574}
+.sheet .hdr-cell .val{flex:1;font-size:10pt;padding:.6mm 2mm;display:flex;align-items:center;justify-content:center;text-align:center;min-height:8.4mm}
+.sheet .sec{background:#e6e3da;border:1px solid #9d988a;font-size:9.6pt;font-weight:700;padding:.7mm 3mm;text-align:right;margin-top:1mm}
+.sheet table{width:100%;border-collapse:collapse;table-layout:fixed}
+.sheet th{background:#6b6656;color:#fff;font-size:8pt;font-weight:700;border:1px solid #8a8574;padding:.9mm .5mm;text-align:center;line-height:1.2}
+.sheet td{border:1px solid #a8a394;font-size:9pt;padding:.7mm 1mm;text-align:center;vertical-align:middle;overflow:hidden}
+.sheet td.r{text-align:right}
+.sheet .t1{flex:1}
+.sheet .t1 tbody tr{height:1px}
+.sheet .t2{margin-bottom:0}
+.sheet .t2 td{padding:1.9mm 1mm}
+.sheet .box{display:inline-block;width:2.9mm;height:2.9mm;border:1px solid #3a382f;vertical-align:-.4mm;margin:0 .8mm;position:relative;line-height:1}
+.sheet .box.on::after{content:'✓';position:absolute;inset:0;font-size:8pt;line-height:2.9mm;text-align:center;font-weight:700}
+.sheet .dec{display:flex;justify-content:space-around;align-items:center;border:1px solid #9d988a;padding:2.4mm 2mm;font-size:10pt;font-weight:700;margin-top:0}
+.sheet .notes{flex:1;min-height:34mm;max-height:66mm;border:1px solid #9d988a;padding:2mm 3mm;font-size:10pt;white-space:pre-wrap;line-height:1.9;margin-bottom:1mm}
+.sheet .sigs{display:grid;grid-template-columns:1fr 1fr 1fr;border:1px solid #9d988a}
+.sheet .sig{border-left:1px solid #9d988a;padding:1.2mm 2mm;display:flex;flex-direction:column;justify-content:space-between;min-height:19mm}
+.sheet .sig:last-child{border-left:0}
+.sheet .sig-t{font-weight:700;font-size:9pt;text-align:right}
+.sheet .sig-n{font-size:10.5pt;text-align:center;padding:1mm 0;flex:1;display:flex;align-items:center;justify-content:center}
+.sheet .sig-l{font-size:7.6pt;text-align:right;border-top:1px dotted #b5b0a0;padding-top:.5mm}
+.sheet .foot{text-align:center;font-size:8.4pt;margin-top:auto;padding-top:1.6mm}
+.sheet .ph-head{display:flex;justify-content:space-between;align-items:center;background:#4d4b40;color:#fff;font-size:10.5pt;font-weight:700;padding:1.4mm 3mm}
+.sheet .ph-grid{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:3mm;padding:3mm 0 0}
+.sheet .ph{display:flex;flex-direction:column;border:1px solid #cfcbc0;padding:1.5mm;background:#fff;min-height:0}
+.sheet .ph img{flex:1;width:100%;min-height:0;object-fit:contain}
+.sheet .ph .cap{font-size:8pt;text-align:center;padding-top:1mm;color:#55524a}
+.sheet .pgno{position:absolute;bottom:2.5mm;left:10mm;font-size:7.5pt;color:#6b6656}
+.sheet .mnum{position:absolute;bottom:2.5mm;right:10mm;font-size:7.5pt;color:#6b6656}
+@media print{
+  @page{size:A4 landscape;margin:0}
+  html,body{background:#fff!important;margin:0;padding:0}
+  .no-print{display:none!important}
+  .sheet{zoom:1!important;margin:0!important;box-shadow:none!important;break-inside:avoid;overflow:hidden;height:209.4mm}
+  .sheet + .sheet{break-before:page;page-break-before:always}
+  #app{padding:0!important;margin:0!important;min-height:0!important}
+  .sheetwrap{display:block!important;padding:0!important;margin:0!important;background:#fff!important}
+}
+</style>
+<script src="app.js"></script>
+</body>
+</html>
