@@ -1,4 +1,4 @@
-const CACHE = 'mahader-v7';
+const CACHE = 'mahader-v8';
 const FILES = ['./', './index.html', './styles.css', './app.js', './fonts.css', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(
