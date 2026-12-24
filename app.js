@@ -234,12 +234,45 @@ function renderPhotos() {
   const s = $('.ttl .sub'); if (s) s.textContent = arNum(o.photos.length) + ' صور';
 }
 
-let lbOrder = null, lbIndex = 0, lbOpen = false, lbStartX = 0, lbStartY = 0, lbDX = 0;
+let lbOrder = null, lbIndex = 0, lbOpen = false;
+let lbZoom = 1, lbRot = 0, lbTX = 0, lbTY = 0, lbFit = false;
+let tStartX = 0, tStartY = 0, tDX = 0, tDY = 0, pinchStart = 0, zoomStart = 1, lastTap = 0, panStartX = 0, panStartY = 0, tapTimer = 0;
 
 function viewPhoto(o, idx) {
   lbOrder = o; lbIndex = idx;
+  lbZoom = 1; lbRot = 0; lbTX = 0; lbTY = 0; lbFit = false;
   if (!lbOpen) { lbOpen = true; try { history.pushState({ lb: 1 }, ''); } catch (e) { } }
   renderLightbox();
+}
+
+function lbMetrics() {
+  const img = document.querySelector('#lb .lb-stage img');
+  const stage = document.querySelector('#lb .lb-stage');
+  if (!img || !stage || !img.naturalWidth) return null;
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const sw2 = stage.clientWidth, sh2 = stage.clientHeight;
+  const swap = ((lbRot % 180) + 180) % 180 === 90;
+  const rw = swap ? ih : iw, rh = swap ? iw : ih;
+  const contain = Math.min(sw2 / rw, sh2 / rh);
+  const cover = Math.max(sw2 / rw, sh2 / rh);
+  return { iw, ih, sw: sw2, sh: sh2, rw, rh, contain, cover, base: lbFit ? contain : cover };
+}
+
+function applyLbTransform() {
+  const img = document.querySelector('#lb .lb-stage img');
+  const m = lbMetrics();
+  if (!img || !m) return;
+  const s = m.base * lbZoom;
+  img.style.width = m.iw + 'px';
+  img.style.height = m.ih + 'px';
+  img.style.transform = 'translate(-50%,-50%) translate(' + lbTX + 'px,' + lbTY + 'px) scale(' + s + ') rotate(' + lbRot + 'deg)';
+}
+
+function lbOverflows() {
+  const m = lbMetrics();
+  if (!m) return false;
+  const s = m.base * lbZoom;
+  return m.rw * s > m.sw + 1 || m.rh * s > m.sh + 1;
 }
 
 function renderLightbox() {
@@ -252,35 +285,94 @@ function renderLightbox() {
     m = document.createElement('div');
     m.id = 'lb'; m.className = 'lightbox';
     document.body.appendChild(m);
-    m.addEventListener('touchstart', e => {
-      if (e.touches.length !== 1) return;
-      lbStartX = e.touches[0].clientX; lbStartY = e.touches[0].clientY; lbDX = 0;
-    }, { passive: true });
-    m.addEventListener('touchmove', e => {
-      if (e.touches.length !== 1) return;
-      lbDX = e.touches[0].clientX - lbStartX;
-      const dy = e.touches[0].clientY - lbStartY;
-      if (Math.abs(lbDX) > Math.abs(dy)) {
-        const img = m.querySelector('.lb-stage img');
-        if (img) img.style.transform = 'translateX(' + (lbDX * 0.35) + 'px)';
-      }
-    }, { passive: true });
-    m.addEventListener('touchend', () => {
-      const img = m.querySelector('.lb-stage img');
-      if (img) img.style.transform = '';
-      if (Math.abs(lbDX) > 45) { if (lbDX < 0) lbStep(1); else lbStep(-1); }
-      lbDX = 0;
-    });
+    bindLbGestures(m);
   }
   m.innerHTML =
-    '<div class="lb-top"><button class="lb-x" id="lbClose" aria-label="إغلاق">✕</button>' +
+    '<div class="lb-top">' +
+    '<div class="lb-tools"><button class="lb-x" id="lbClose" aria-label="إغلاق">✕</button>' +
+    '<button class="lb-x" id="lbRot" aria-label="تدوير">⟳</button></div>' +
     '<span class="lb-count">' + arNum(lbIndex + 1) + ' من ' + arNum(n) + '</span></div>' +
-    '<div class="lb-stage"><img src="' + lbOrder.photos[lbIndex].dataUrl + '" alt=""></div>' +
+    '<div class="lb-stage"><img id="lbImg" src="' + lbOrder.photos[lbIndex].dataUrl + '" alt=""></div>' +
     (n > 1 ? '<button class="lb-nav prev" id="lbPrev" aria-label="السابق">›</button><button class="lb-nav next" id="lbNext" aria-label="التالي">‹</button>' : '');
   m.querySelector('#lbClose').onclick = () => closeLightbox(true);
+  m.querySelector('#lbRot').onclick = () => { lbRot = (lbRot + 90) % 360; applyLbTransform(); };
   const pv = m.querySelector('#lbPrev'), nx = m.querySelector('#lbNext');
-  if (pv) pv.onclick = () => lbStep(-1);
-  if (nx) nx.onclick = () => lbStep(1);
+  if (pv) pv.onclick = () => { resetZoom(); lbStep(-1); };
+  if (nx) nx.onclick = () => { resetZoom(); lbStep(1); };
+  const img = m.querySelector('#lbImg');
+  if (img) {
+    img.onclick = () => {
+      const now = Date.now();
+      if (now - lastTap < 320) {
+        clearTimeout(tapTimer);
+        if (lbZoom > 1) resetZoom(); else { lbZoom = 2.4; lbTX = 0; lbTY = 0; applyLbTransform(); }
+        lastTap = 0;
+        return;
+      }
+      lastTap = now;
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(() => {
+        lbFit = !lbFit; lbTX = 0; lbTY = 0; lbZoom = 1;
+        applyLbTransform();
+      }, 300);
+    };
+    img.onload = applyLbTransform;
+    applyLbTransform();
+  }
+}
+
+function resetZoom() { lbZoom = 1; lbTX = 0; lbTY = 0; applyLbTransform(); }
+
+function bindLbGestures(m) {
+  m.addEventListener('touchstart', e => {
+    if (e.touches.length === 2) {
+      pinchStart = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      zoomStart = lbZoom;
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    tStartX = e.touches[0].clientX; tStartY = e.touches[0].clientY;
+    tDX = 0; tDY = 0;
+    panStartX = lbTX; panStartY = lbTY;
+  }, { passive: true });
+
+  m.addEventListener('touchmove', e => {
+    if (e.touches.length === 2 && pinchStart) {
+      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      lbZoom = Math.min(4, Math.max(1, zoomStart * (d / pinchStart)));
+      if (lbZoom === 1) { lbTX = 0; lbTY = 0; }
+      applyLbTransform();
+      e.preventDefault();
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    tDX = e.touches[0].clientX - tStartX;
+    tDY = e.touches[0].clientY - tStartY;
+    const img = m.querySelector('#lbImg');
+    if (!img) return;
+    if (lbZoom > 1) {
+      const mm = lbMetrics();
+      const s2 = mm.base * lbZoom;
+      img.style.transform = 'translate(-50%,-50%) translate(' + (panStartX + tDX) + 'px,' + (panStartY + tDY) + 'px) scale(' + s2 + ') rotate(' + lbRot + 'deg)';
+      e.preventDefault();
+    } else if (Math.abs(tDX) > Math.abs(tDY)) {
+      img.style.transform = 'translateX(' + (tDX * 0.35) + 'px)';
+    }
+  }, { passive: false });
+
+  m.addEventListener('touchend', () => {
+    if (lbZoom > 1) { lbTX = panStartX + tDX; lbTY = panStartY + tDY; pinchStart = 0; applyLbTransform(); return; }
+    if (Math.abs(tDX) > 45 && Math.abs(tDX) > Math.abs(tDY)) { if (tDX < 0) lbStep(1); else lbStep(-1); }
+    pinchStart = 0; tDX = 0; tDY = 0;
+    applyLbTransform();
+  });
+
+  m.addEventListener('wheel', e => {
+    if (!e.ctrlKey && Math.abs(e.deltaY) < 8) return;
+    lbZoom = Math.min(4, Math.max(1, lbZoom + (e.deltaY < 0 ? 0.25 : -0.25)));
+    if (lbZoom === 1) { lbTX = 0; lbTY = 0; }
+    applyLbTransform();
+  }, { passive: true });
 }
 
 function lbStep(d) {
@@ -288,6 +380,7 @@ function lbStep(d) {
   const n = lbOrder.photos.length;
   if (n < 2) return;
   lbIndex = (lbIndex + d + n) % n;
+  lbZoom = 1; lbTX = 0; lbTY = 0; lbFit = false;
   renderLightbox();
 }
 
@@ -298,15 +391,15 @@ function closeLightbox(viaHistory) {
   if (viaHistory) { try { history.back(); } catch (e) { } }
 }
 
-window.addEventListener('popstate', () => {
-  if (lbOpen) closeLightbox(false);
-});
+window.addEventListener('popstate', () => { if (lbOpen) closeLightbox(false); });
 
 document.addEventListener('keydown', e => {
   if (!lbOpen) return;
   if (e.key === 'Escape') closeLightbox(true);
   else if (e.key === 'ArrowLeft') lbStep(1);
   else if (e.key === 'ArrowRight') lbStep(-1);
+  else if (e.key === '+' || e.key === '=') { lbZoom = Math.min(4, lbZoom + 0.5); applyLbTransform(); }
+  else if (e.key === '-') { lbZoom = Math.max(1, lbZoom - 0.5); if (lbZoom === 1) { lbTX = 0; lbTY = 0; } applyLbTransform(); }
 });
 
 /* ---------- صفحات الطباعة: صور بس ---------- */
@@ -620,11 +713,12 @@ async function enhancePhoto(file) {
     }
     if (found < sw * sh * 0.2) { x0 = 0; y0 = 0; x1 = sw - 1; y1 = sh - 1; }
     const ex = Math.round((x1 - x0) * 0.004), ey = Math.round((y1 - y0) * 0.004);
-    const bx0 = Math.min(x0 + ex, x1), by0 = Math.min(y0 + ey, y1), bx1 = Math.max(x1 - ex, x0), by1 = Math.max(y1 - ey, y0);
+    const bx0 = Math.max(0, Math.min(x0 + ex, x1)), by0 = Math.max(0, Math.min(y0 + ey, y1));
+    const bx1 = Math.min(sw - 1, Math.max(x1 - ex, x0)), by1 = Math.min(sh - 1, Math.max(y1 - ey, y0));
     const srcX = Math.max(0, bx0 / csc), srcY = Math.max(0, by0 / csc);
     const srcW = Math.min(nw - srcX, Math.max(16, (bx1 - bx0) / csc)), srcH = Math.min(nh - srcY, Math.max(16, (by1 - by0) / csc));
 
-    const OUT = 1600;
+    const OUT = 2000;
     const osc = Math.min(1, OUT / Math.max(srcW, srcH));
     const fw = Math.max(24, Math.round(srcW * osc)), fh = Math.max(24, Math.round(srcH * osc));
     const out = document.createElement('canvas'); out.width = fw; out.height = fh;
@@ -659,13 +753,36 @@ async function enhancePhoto(file) {
     const hist = new Uint32Array(256);
     for (let p = 0; p < N; p++) hist[Math.min(255, Math.max(0, flat[p] | 0))]++;
     const pct = q => { let a = 0, i = 0; for (; i < 256; i++) { a += hist[i]; if (a >= N * q) break; } return i; };
-    const lo = Math.min(pct(0.03), 130), hi = Math.max(pct(0.94), lo + 25);
-    for (let p = 0, i = 0; p < N; p++, i += 4) {
+    const lo = Math.min(pct(0.05), 120), hi = Math.max(pct(0.90), lo + 22);
+    const grey = new Float32Array(N);
+    for (let p = 0; p < N; p++) {
       let v = (flat[p] - lo) / (hi - lo);
       v = v < 0 ? 0 : v > 1 ? 1 : v;
-      v = v < 0.5 ? v * 0.9 : 0.45 + (v - 0.5) * 1.1;
-      v = v > 0.9 ? 1 : v;
-      const g = Math.round(v * 255);
+      v = Math.pow(v, 1.12);
+      v = v < 0.5 ? v * 0.86 : 0.43 + (v - 0.5) * 1.14;
+      if (v > 0.80) v = 1;
+      grey[p] = v * 255;
+    }
+    const sharp = new Float32Array(N);
+    const AMT = 0.85;
+    for (let y = 0; y < fh; y++) {
+      for (let x = 0; x < fw; x++) {
+        const p = y * fw + x;
+        let sum = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy; if (yy < 0 || yy >= fh) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx; if (xx < 0 || xx >= fw) continue;
+            sum += grey[yy * fw + xx]; n++;
+          }
+        }
+        const blur = sum / n;
+        let v = grey[p] + AMT * (grey[p] - blur);
+        sharp[p] = v < 0 ? 0 : v > 255 ? 255 : v;
+      }
+    }
+    for (let p = 0, i = 0; p < N; p++, i += 4) {
+      const g = Math.round(sharp[p]);
       px[i] = px[i + 1] = px[i + 2] = g; px[i + 3] = 255;
     }
     octx.putImageData(id, 0, 0);
@@ -688,16 +805,33 @@ async function enhancePhoto(file) {
       const cnt = (a, b2) => { let n = 0; for (let y = Math.floor(a); y < Math.floor(b2); y++) if (rows[y] < mean0 - 45) n++; return n; };
       return { top: cnt(0, h0 * 0.28), bottom: cnt(h0 * 0.72, h0) };
     };
-    const st0 = gstat(out);
-    let final = out;
+    let tx0 = 0, ty0 = 0, tx1 = fw - 1, ty1 = fh - 1;
+    const rowWhite = y => { let c = 0; for (let x = 0; x < fw; x++) if (px[(y * fw + x) * 4] > 250) c++; return c > fw * 0.995; };
+    const colWhite = x => { let c = 0; for (let y = 0; y < fh; y++) if (px[(y * fw + x) * 4] > 250) c++; return c > fh * 0.995; };
+    while (ty0 < fh * 0.08 && rowWhite(ty0)) ty0++;
+    while (ty1 > fh * 0.92 && rowWhite(ty1)) ty1--;
+    while (tx0 < fw * 0.08 && colWhite(tx0)) tx0++;
+    while (tx1 > fw * 0.92 && colWhite(tx1)) tx1--;
+    let trimmed = out;
+    if (tx0 || ty0 || tx1 < fw - 1 || ty1 < fh - 1) {
+      const tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;
+      if (tw > fw * 0.6 && th > fh * 0.6) {
+        const tc = document.createElement('canvas'); tc.width = tw; tc.height = th;
+        tc.getContext('2d').drawImage(out, tx0, ty0, tw, th, 0, 0, tw, th);
+        trimmed = tc;
+      }
+    }
+
+    const st0 = gstat(trimmed);
+    let final = trimmed;
     if (st0.bottom > st0.top * 1.4 + 1) {
-      const flipc = document.createElement('canvas'); flipc.width = fw; flipc.height = fh;
+      const flipc = document.createElement('canvas'); flipc.width = trimmed.width; flipc.height = trimmed.height;
       const fx = flipc.getContext('2d');
       fx.translate(fw / 2, fh / 2); fx.rotate(Math.PI);
-      fx.drawImage(out, -fw / 2, -fh / 2);
+      fx.drawImage(trimmed, -trimmed.width / 2, -trimmed.height / 2);
       final = flipc;
     }
-    return final.toDataURL('image/jpeg', 0.85);
+    return final.toDataURL('image/jpeg', 0.9);
   } catch (e) {
     console.warn('enhance failed', e);
     return await plainPhoto(file);
