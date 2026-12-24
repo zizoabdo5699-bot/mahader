@@ -1,0 +1,680 @@
+/* ================= محاضر استلام الطلبيات — نسخة مبسّطة: تاريخ + صور ================= */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const ARD = '٠١٢٣٤٥٦٧٨٩';
+const arNum = v => String(v == null ? '' : v).replace(/[0-9]/g, d => ARD[+d]);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => 'ord-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const isoDate = o => o.date || (o.createdAt || '').slice(0, 10) || todayISO();
+const monthKey = o => isoDate(o).slice(0, 7);
+const fmtDateAR = iso => { if (!iso) return ''; const p = String(iso).split('-'); return p.length === 3 ? arNum(p[0] + '/' + p[1] + '/' + p[2]) : arNum(iso); };
+function dateLabel(iso) {
+  const p = String(iso || '').split('-');
+  if (p.length !== 3) return fmtDateAR(iso);
+  const d = new Date(+p[0], +p[1] - 1, +p[2]);
+  return DAYS[d.getDay()] + ' ' + arNum(+p[2]) + ' ' + MONTHS[+p[1] - 1] + ' ' + arNum(p[0]);
+}
+const monthLabel = ym => { const [y, m] = ym.split('-'); return MONTHS[+m - 1] + ' ' + arNum(y); };
+
+function toast(msg) {
+  const t = $('#toast'); if (!t) return;
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);
+}
+function busy(on, txt) {
+  const b = $('#busy'); if (!b) return;
+  if (txt) b.querySelector('span').textContent = txt;
+  b.classList.toggle('on', !!on);
+}
+
+/* ---------- قاعدة البيانات ---------- */
+const DB_NAME = 'mahader-db', DB_VER = 1;
+let _db = null;
+function dbOpen() {
+  if (_db) return Promise.resolve(_db);
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, DB_VER);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('orders')) db.createObjectStore('orders', { keyPath: 'id' });
+    };
+    r.onsuccess = () => { _db = r.result; res(_db); };
+    r.onerror = () => rej(r.error);
+  });
+}
+function txStore(mode) {
+  return dbOpen().then(db => db.transaction('orders', mode).objectStore('orders'));
+}
+const dbAll = () => txStore('readonly').then(s => new Promise((res, rej) => { const q = s.getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => rej(q.error); }));
+const dbGet = id => txStore('readonly').then(s => new Promise((res, rej) => { const q = s.get(id); q.onsuccess = () => res(q.result || null); q.onerror = () => rej(q.error); }));
+const dbPut = o => txStore('readwrite').then(s => new Promise((res, rej) => { const q = s.put(o); q.onsuccess = () => res(true); q.onerror = () => rej(q.error); }));
+const dbDel = id => txStore('readwrite').then(s => new Promise((res, rej) => { const q = s.delete(id); q.onsuccess = () => res(true); q.onerror = () => rej(q.error); }));
+
+function newOrder() {
+  return { id: uid(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), date: todayISO(), photos: [] };
+}
+function normalize(o) {
+  o.photos = Array.isArray(o.photos) ? o.photos : [];
+  if (!o.date) o.date = isoDate(o);
+  return o;
+}
+
+/* ---------- التوجيه ---------- */
+function route() {
+  const h = (location.hash || '#/').replace(/^#/, '');
+  const parts = h.split('/').filter(Boolean);
+  window.scrollTo(0, 0);
+  if (parts[0] === 'o' && parts[1]) return renderOrder(parts[1]);
+  if (parts[0] === 'month' && parts[1]) return renderMonth(parts[1]);
+  return renderHome();
+}
+
+/* ---------- الرئيسية ---------- */
+async function renderHome() {
+  const orders = (await dbAll()).map(normalize);
+  const months = Array.from(new Set(orders.map(monthKey))).sort().reverse();
+  const curM = todayISO().slice(0, 7);
+  if (!months.includes(curM)) months.unshift(curM);
+  const sel = (window._selMonth && months.includes(window._selMonth)) ? window._selMonth : curM;
+  window._selMonth = sel;
+
+  const list = orders.filter(o => monthKey(o) === sel)
+    .sort((a, b) => isoDate(b).localeCompare(isoDate(a)) || (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const cards = list.map(o => {
+    const thumbs = o.photos.slice(0, 4).map(p => '<img src="' + p.dataUrl + '" alt="">').join('');
+    return '<a class="ocard" href="#/o/' + o.id + '">' +
+      '<div class="main">' +
+      '<div class="r1"><span class="no">' + esc(dateLabel(isoDate(o))) + '</span>' +
+      '<span class="chip">' + arNum(o.photos.length) + ' صور</span></div>' +
+      (thumbs ? '<div class="thumbs">' + thumbs + '</div>' : '<div class="noph">مفيش صور لسه — افتح الطلبية وارفع صورها</div>') +
+      '</div></a>';
+  }).join('');
+
+  const opts = months.map(m => '<option value="' + m + '"' + (m === sel ? ' selected' : '') + '>' + monthLabel(m) + '</option>').join('');
+
+  $('#app').innerHTML =
+    '<div class="hero"><h1>محاضر استلام الطلبيات</h1><p>أبو السيد — إدارة والتشغيل</p>' +
+    '<div class="acts"><button class="btn" id="newBtn">+ محضر جديد</button>' +
+    '<button class="btn alt" id="monthPdf">PDF الشهر</button></div></div>' +
+    '<div class="wrap"><div class="filters"><select id="monthSel">' + opts + '</select>' +
+    '<span class="count">' + arNum(list.length) + ' طلبية في ' + monthLabel(sel) + '</span></div>' +
+    '<div class="olist">' + (cards || '<div class="empty"><span class="big">📄</span>مفيش محاضر في ' + monthLabel(sel) + '<br>ابدأ بمحضر جديد</div>') + '</div>' +
+    '<div style="margin-top:18px" class="note">صور المحاضر بتتظبط لوحدها لما ترفعها (تصحيح الميل + قص الحواف + تفتيح وتوضيح) وبتتخزن على الجهاز.</div>' +
+    '<div class="acts2"><button class="btn ghost sm" id="backupBtn">نسخة احتياطية</button>' +
+    '<button class="btn ghost sm" id="restoreBtn">استرجاع من نسخة</button>' +
+    '<input type="file" accept="application/json,.json" id="restoreInput" hidden></div></div>';
+
+  $('#newBtn').onclick = async () => { const o = newOrder(); await dbPut(o); window._autoPick = true; location.hash = '#/o/' + o.id; };
+  $('#monthSel').onchange = e => { window._selMonth = e.target.value; renderHome(); };
+  $('#monthPdf').onclick = () => { location.hash = '#/month/' + sel; };
+  $('#backupBtn').onclick = async () => {
+    const all = await dbAll();
+    const blob = new Blob([JSON.stringify({ app: 'mahader', v: 1, at: new Date().toISOString(), orders: all })], { type: 'application/json' });
+    download(blob, 'محاضر-نسخة-' + todayISO() + '.json');
+    toast('اتنزلت النسخة الاحتياطية');
+  };
+  $('#restoreBtn').onclick = () => $('#restoreInput').click();
+  $('#restoreInput').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      busy(true, 'بيرجّع النسخة…');
+      const data = JSON.parse(await f.text());
+      const arr = Array.isArray(data) ? data : (data.orders || []);
+      let n = 0;
+      for (const o of arr) { if (!o || !o.id) continue; await dbPut(normalize(o)); n++; }
+      toast('اترجع ' + arNum(n) + ' محضر');
+      renderHome();
+    } catch (err) { toast('الملف مش مقروء'); }
+    finally { busy(false); e.target.value = ''; }
+  };
+}
+
+/* ---------- شاشة الطلبية ---------- */
+let cur = null, saveTimer = null;
+
+async function renderOrder(id) {
+  const o = await dbGet(id);
+  if (!o) { location.hash = '#/'; return; }
+  cur = normalize(o);
+  renderOrderBody();
+}
+
+function saveNow() {
+  if (!cur) return Promise.resolve();
+  cur.updatedAt = new Date().toISOString();
+  const flag = $('#saveflag'); if (flag) flag.textContent = 'اتحفظ ✓';
+  return dbPut(cur);
+}
+function scheduleSave() {
+  const flag = $('#saveflag'); if (flag) flag.textContent = 'بيتحفظ…';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { saveNow(); }, 400);
+}
+
+function renderOrderBody() {
+  const o = cur;
+  $('#app').innerHTML =
+    '<div class="bar no-print"><button class="ico" id="back">→</button>' +
+    '<div class="ttl">' + esc(dateLabel(isoDate(o))) + '<span class="sub">' + arNum(o.photos.length) + ' صور</span></div>' +
+    '<span class="saveflag" id="saveflag"></span></div>' +
+    '<div class="wrap">' +
+    '<div class="card"><h2>تاريخ الطلبية</h2>' +
+    '<div class="field"><input type="date" id="dateInput" value="' + esc(isoDate(o)) + '"></div>' +
+    '<div class="hint2">بتقدر تغيّر التاريخ في أي وقت — الترتيب في قايمة الشهر وفي PDF بيمشي على التاريخ ده.</div></div>' +
+
+    '<div class="card photo-first"><h2>صور المحضر<span class="sp"></span><span class="hint" id="photoCount">' + arNum(o.photos.length) + ' صور</span></h2>' +
+    '<div class="upload" id="uploadBox"><span class="big">📷</span>ارفع صور المحضر اللي كتبته بإيدك' +
+    '<small>بتتظبط لوحدها: تصحيح الميل، قص الحواف، تفتيح وتوضيح — وتتخزن مع الطلبية ومش بتضيع</small>' +
+    '<input type="file" accept="image/*" multiple id="photoInput" hidden></div>' +
+    '<div class="pgrid" id="photoGrid"></div></div>' +
+
+    '<div class="note">كل صورة بتتظبط وتتحفظ لوحدها. تقدر تفتح الطلبية في أي وقت وتزوّد صور.</div>' +
+    '<div class="acts2"><button class="btn ghost sm" id="delOrder">حذف الطلبية</button></div>' +
+    '</div>' +
+    '<div class="actions no-print"><button class="btn ghost" id="shareBtn">مشاركة</button>' +
+    '<button class="btn" id="printBtn">معاينة / طباعة</button></div>';
+
+  $('#back').onclick = () => { saveNow(); location.hash = '#/'; };
+  $('#dateInput').onchange = e => {
+    o.date = e.target.value || o.date;
+    saveNow();
+    const t = $('.ttl');
+    if (t) t.innerHTML = esc(dateLabel(isoDate(o))) + '<span class="sub">' + arNum(o.photos.length) + ' صور</span>';
+  };
+  $('#shareBtn').onclick = () => shareOrder(o);
+  $('#printBtn').onclick = () => { saveNow(); location.hash = '#/month/' + monthKey(o) + '?one=' + o.id; };
+  $('#delOrder').onclick = async () => {
+    if (!confirm('تحذف الطلبية وصورها نهائي؟')) return;
+    await dbDel(o.id); cur = null; location.hash = '#/';
+  };
+  $('#photoInput').onchange = async e => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    try {
+      busy(true, 'بيظبط الصور…');
+      for (const f of files) {
+        const dataUrl = await enhancePhoto(f);
+        if (dataUrl) o.photos.push({ id: uid(), dataUrl, at: new Date().toISOString() });
+      }
+      await saveNow();
+      renderOrderBody();
+      toast('اتضافت ' + arNum(files.length) + ' صورة واتظبطت');
+    } catch (err) { console.warn('photo failed', err); toast('في صورة مش اتظبطت'); }
+    finally { busy(false); }
+  };
+  $('#uploadBox').onclick = () => $('#photoInput').click();
+  renderPhotos();
+  const flag = $('#saveflag'); if (flag) flag.textContent = 'اتحفظ ✓';
+  if (window._autoPick) { window._autoPick = false; const pi = $('#photoInput'); if (pi) setTimeout(() => pi.click(), 250); }
+}
+
+function renderPhotos() {
+  const g = $('#photoGrid'); if (!g || !cur) return;
+  const o = cur;
+  g.innerHTML = o.photos.map((p, i) =>
+    '<div class="pitem"><img src="' + p.dataUrl + '" alt="صورة ' + arNum(i + 1) + '" data-view="' + i + '">' +
+    '<button class="x" data-delphoto="' + i + '">×</button></div>').join('');
+  g.querySelectorAll('[data-delphoto]').forEach(b => {
+    b.onclick = async ev => {
+      ev.stopPropagation();
+      if (!confirm('تحذف الصورة دي؟')) return;
+      o.photos.splice(+b.dataset.delphoto, 1);
+      await saveNow(); renderOrderBody();
+    };
+  });
+  g.querySelectorAll('[data-view]').forEach(img => {
+    img.onclick = () => viewPhoto(o, +img.dataset.view);
+  });
+  const c = $('#photoCount'); if (c) c.textContent = arNum(o.photos.length) + ' صور';
+  const s = $('.ttl .sub'); if (s) s.textContent = arNum(o.photos.length) + ' صور';
+}
+
+function viewPhoto(o, idx) {
+  const m = document.createElement('div');
+  m.className = 'lightbox';
+  m.innerHTML = '<img src="' + o.photos[idx].dataUrl + '" alt="">';
+  m.onclick = () => m.remove();
+  document.body.appendChild(m);
+}
+
+/* ---------- صفحات الطباعة: صور بس ---------- */
+const SHEET_W = 1123, SHEET_H = 794;
+
+function photoSheetsHTML(o, ctx) {
+  const photos = o.photos || [];
+  if (!photos.length) return [];
+  const per = photos.length === 1 ? 1 : 2;
+  const pages = Math.ceil(photos.length / per);
+  const out = [];
+  for (let p = 0; p < pages; p++) {
+    const slice = photos.slice(p * per, p * per + per);
+    const cells = slice.map((ph, i) =>
+      '<div class="ph"><img src="' + ph.dataUrl + '" alt=""><div class="cap">صورة ' + arNum(p * per + i + 1) + ' من ' + arNum(photos.length) + '</div></div>').join('');
+    out.push('<div class="sheet">' +
+      '<div class="ph-head"><span>' + (ctx ? 'محضر ' + arNum(ctx.idx) + ' من ' + arNum(ctx.total) + ' — ' : '') + esc(dateLabel(isoDate(o))) + '</span>' +
+      '<span>' + arNum(p + 1) + ' / ' + arNum(pages) + '</span></div>' +
+      '<div class="ph-grid' + (slice.length === 1 ? ' one' : '') + '">' + cells + '</div>' +
+      (ctx ? '<div class="mnum">محضر ' + arNum(ctx.idx) + ' من ' + arNum(ctx.total) + ' · صفحة ' + arNum(ctx.pageFrom + p + 1) + ' من ' + arNum(ctx.pageTotal) + '</div>' : '') +
+      '</div>');
+  }
+  return out;
+}
+
+function orderSheetsHTML(o, ctx) { return photoSheetsHTML(o, ctx); }
+
+/* ---------- تحويل الصفحات لصور و PDF ---------- */
+async function sheetToJpeg(el, scale) {
+  scale = scale || 2;
+  const css = document.getElementById('print-css').textContent;
+  const clone = el.cloneNode(true);
+  clone.style.cssText = 'width:297mm;height:210mm;margin:0;box-shadow:none;zoom:1;';
+  const inner = clone.outerHTML.replace(/<(img|input|br|hr|col|source|meta|link)(?=[\s\/>])((?:[^>"']|"[^"]*"|'[^']*')*?)\/?>/gi, '<$1$2/>');
+  const html = '<div xmlns="http://www.w3.org/1999/xhtml" dir="rtl" style="width:297mm;height:210mm;background:#fff;margin:0">' +
+    '<style>' + css + '</style>' + inner + '</div>';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + SHEET_W + '" height="' + SHEET_H + '">' +
+    '<foreignObject x="0" y="0" width="' + SHEET_W + '" height="' + SHEET_H + '">' + html + '</foreignObject></svg>';
+  const img = new Image();
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  await img.decode();
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(SHEET_W * scale); cv.height = Math.round(SHEET_H * scale);
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(img, 0, 0, cv.width, cv.height);
+  return await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92));
+}
+
+function jpegPdf(pages) {
+  const enc = new TextEncoder();
+  const chunks = []; let size = 0;
+  const put = b => { chunks.push(b); size += b.length; };
+  const putStr = s => put(enc.encode(s));
+  putStr('%PDF-1.4\n');
+  const n = pages.length, total = 3 + n * 3;
+  const offs = [];
+  const startObj = num => { offs[num] = size; putStr(num + ' 0 obj\n'); };
+  startObj(1); putStr('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  const kids = pages.map((_, i) => (3 + i * 3) + ' 0 R').join(' ');
+  startObj(2); putStr('<< /Type /Pages /Kids [' + kids + '] /Count ' + n + ' >>\nendobj\n');
+  const PW = 841.89, PH = 595.28;
+  pages.forEach((p, i) => {
+    const pageNum = 3 + i * 3, contNum = pageNum + 1, imgNum = pageNum + 2;
+    startObj(pageNum);
+    putStr('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PW + ' ' + PH + '] /Resources << /XObject << /Im0 ' + imgNum + ' 0 R >> >> /Contents ' + contNum + ' 0 R >>\nendobj\n');
+    const content = 'q\n' + PW + ' 0 0 ' + PH + ' 0 0 cm\n/Im0 Do\nQ\n';
+    startObj(contNum);
+    putStr('<< /Length ' + enc.encode(content).length + ' >>\nstream\n' + content + 'endstream\nendobj\n');
+    startObj(imgNum);
+    putStr('<< /Type /XObject /Subtype /Image /Width ' + p.w + ' /Height ' + p.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + p.bytes.length + ' >>\nstream\n');
+    put(p.bytes);
+    putStr('\nendstream\nendobj\n');
+  });
+  const xrefStart = size;
+  let xref = 'xref\n0 ' + total + '\n0000000000 65535 f \n';
+  for (let i = 1; i < total; i++) xref += String(offs[i] || 0).padStart(10, '0') + ' 00000 n \n';
+  putStr(xref);
+  putStr('trailer\n<< /Size ' + total + ' /Root 1 0 R >>\nstartxref\n' + xrefStart + '\n%%EOF\n');
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+
+async function sheetsToJpegs(sheetEls) {
+  const out = [];
+  for (const el of sheetEls) {
+    const blob = await sheetToJpeg(el, 2);
+    out.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: Math.round(SHEET_W * 2), h: Math.round(SHEET_H * 2) });
+  }
+  return out;
+}
+
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function shareBlob(blob, name, title) {
+  try {
+    const file = new File([blob], name, { type: blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: title || name });
+      return 'shared';
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return 'shared';
+  }
+  download(blob, name);
+  return 'downloaded';
+}
+
+function hiddenSheets(htmlList) {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;top:0;left:-20000px;width:1123px;background:#fff;z-index:-1';
+  box.innerHTML = htmlList.join('');
+  document.body.appendChild(box);
+  return box;
+}
+
+async function orderPdf(o) {
+  const box = hiddenSheets(photoSheetsHTML(o));
+  try {
+    busy(true, 'بيجهّز الـ PDF…');
+    const pages = await sheetsToJpegs(Array.from(box.querySelectorAll('.sheet')));
+    return jpegPdf(pages);
+  } finally { box.remove(); busy(false); }
+}
+
+async function orderImages(o) {
+  const box = hiddenSheets(photoSheetsHTML(o));
+  try {
+    busy(true, 'بيجهّز الصور…');
+    const els = Array.from(box.querySelectorAll('.sheet'));
+    const out = [];
+    for (const el of els) out.push(await sheetToJpeg(el, 2));
+    return out;
+  } finally { box.remove(); busy(false); }
+}
+
+function safeName(o) { return 'محضر-' + isoDate(o); }
+
+async function shareOrder(o) {
+  if (!o.photos.length) { toast('مفيش صور في الطلبية دي'); return; }
+  const choice = await pickShare();
+  if (!choice) return;
+  if (choice === 'pdf' || choice === 'save') {
+    const blob = await orderPdf(o);
+    if (choice === 'save') { download(blob, safeName(o) + '.pdf'); toast('اتنزل الـ PDF'); }
+    else { const r = await shareBlob(blob, safeName(o) + '.pdf', 'محضر استلام'); if (r === 'downloaded') toast('جهازك مش بيدعم المشاركة — اتنزل الملف'); }
+  } else {
+    const imgs = await orderImages(o);
+    for (let i = 0; i < imgs.length; i++) {
+      const r = await shareBlob(imgs[i], safeName(o) + '-صفحة' + (i + 1) + '.jpg', 'محضر استلام');
+      if (r === 'downloaded') { toast('اتنزلت الصور'); break; }
+    }
+  }
+}
+
+function pickShare() {
+  return new Promise(res => {
+    const m = document.createElement('div');
+    m.style.cssText = 'position:fixed;inset:0;background:rgba(20,20,16,.45);z-index:80;display:flex;align-items:flex-end;justify-content:center';
+    m.innerHTML = '<div style="background:#fff;border-radius:18px 18px 0 0;padding:16px;width:100%;max-width:520px">' +
+      '<div style="font-weight:700;margin-bottom:12px">مشاركة المحضر</div>' +
+      '<button class="btn block" data-c="pdf" style="margin-bottom:8px">مشاركة PDF</button>' +
+      '<button class="btn ghost block" data-c="img" style="margin-bottom:8px">مشاركة صور الصفحات</button>' +
+      '<button class="btn soft block" data-c="save" style="margin-bottom:8px">تنزيل PDF</button>' +
+      '<button class="btn ghost block" data-c="x">إلغاء</button></div>';
+    m.onclick = e => { if (e.target === m) { m.remove(); res(null); } };
+    m.querySelectorAll('[data-c]').forEach(b => {
+      b.onclick = () => { const c = b.dataset.c; m.remove(); res(c === 'x' ? null : c); };
+    });
+    document.body.appendChild(m);
+  });
+}
+
+/* ---------- معاينة الشهر / الطباعة ---------- */
+async function renderMonth(ym, onlyId) {
+  let orders = (await dbAll()).map(normalize);
+  orders = orders.filter(o => monthKey(o) === ym && o.photos.length);
+  if (onlyId) orders = orders.filter(o => o.id === onlyId);
+  orders.sort((a, b) => isoDate(a).localeCompare(isoDate(b)) || (a.createdAt || '').localeCompare(b.createdAt || ''));
+
+  const perOrder = orders.map(o => photoSheetsHTML(o));
+  const totalPages = perOrder.reduce((a, arr) => a + arr.length, 0);
+  const html = [];
+  let pno = 0;
+  perOrder.forEach((sheets, oi) => {
+    const sheetsWithCtx = photoSheetsHTML(orders[oi], { idx: oi + 1, total: orders.length, pageFrom: pno, pageTotal: totalPages });
+    pno += sheetsWithCtx.length;
+    html.push.apply(html, sheetsWithCtx);
+  });
+
+  $('#app').innerHTML =
+    '<div class="printbar no-print"><button class="btn ghost sm" id="mback">→ رجوع</button>' +
+    '<span style="font-weight:700">' + (onlyId ? 'المحضر' : monthLabel(ym) + ' — ' + arNum(orders.length) + ' طلبية') + '</span><span class="sp"></span>' +
+    '<button class="btn ghost sm" id="mimg">مشاركة PDF</button>' +
+    '<button class="btn ghost sm" id="msave">تنزيل PDF</button>' +
+    '<button class="btn sm" id="mprint">طباعة</button></div>' +
+    (html.length ? '<div class="sheetwrap" id="printRoot">' + html.join('') + '</div>'
+      : '<div class="wrap"><div class="empty"><span class="big">📄</span>مفيش صور في ' + monthLabel(ym) + '</div></div>');
+
+  $('#mback').onclick = () => { location.hash = onlyId ? '#/o/' + onlyId : '#/'; };
+  $('#mprint').onclick = () => window.print();
+  const build = async () => {
+    const box = hiddenSheets(html);
+    try {
+      busy(true, 'بيجهّز الـ PDF…');
+      const pages = await sheetsToJpegs(Array.from(box.querySelectorAll('.sheet')));
+      return jpegPdf(pages);
+    } finally { box.remove(); busy(false); }
+  };
+  const fname = (onlyId ? 'محضر-' + isoDate(orders[0] || {}) : 'محاضر-' + ym) + '.pdf';
+  $('#msave').onclick = async () => { const b = await build(); download(b, fname); toast('اتنزل الـ PDF'); };
+  $('#mimg').onclick = async () => { const b = await build(); const r = await shareBlob(b, fname, 'محاضر استلام'); if (r === 'downloaded') toast('جهازك مش بيدعم المشاركة — اتنزل الملف'); };
+  fitSheets();
+}
+
+function fitSheets() {
+  const wrap = $('#printRoot'); if (!wrap) return;
+  const avail = wrap.clientWidth - 16;
+  const z = Math.min(1, avail / SHEET_W);
+  $$('.sheet', wrap).forEach(s => { s.style.zoom = z; });
+}
+window.addEventListener('resize', () => { if ($('#printRoot')) fitSheets(); });
+
+/* ---------- تحسين الصور تلقائي ---------- */
+function loadBitmap(file) {
+  if (window.createImageBitmap) {
+    return createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+  }
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img); img.onerror = rej;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+async function enhancePhoto(file) {
+  let bmp;
+  try { bmp = await loadBitmap(file); } catch (e) { bmp = null; }
+  if (!bmp) return await plainPhoto(file);
+  try {
+    const bw = bmp.width || bmp.naturalWidth, bh = bmp.height || bmp.naturalHeight;
+
+    const A = 380;
+    const sc = Math.min(1, A / Math.max(bw, bh));
+    const aw = Math.max(24, Math.round(bw * sc)), ah = Math.max(24, Math.round(bh * sc));
+    const ac = document.createElement('canvas'); ac.width = aw; ac.height = ah;
+    const actx = ac.getContext('2d', { willReadFrequently: true });
+    actx.drawImage(bmp, 0, 0, aw, ah);
+    const ad = actx.getImageData(0, 0, aw, ah).data;
+    const gray = new Uint8Array(aw * ah);
+    let sum = 0;
+    for (let i = 0, p = 0; p < gray.length; i += 4, p++) {
+      const g = (ad[i] * 0.299 + ad[i + 1] * 0.587 + ad[i + 2] * 0.114) | 0;
+      gray[p] = g; sum += g;
+    }
+    const mean = sum / gray.length;
+    const thr = Math.max(70, Math.min(170, mean * 0.72));
+
+    const score = ang => {
+      const ca = Math.cos(ang * Math.PI / 180), sa = Math.sin(ang * Math.PI / 180);
+      const rows = new Int32Array(ah + Math.ceil(aw * 1.2) + 6);
+      const off = Math.ceil(aw * 0.6) + 3;
+      for (let y = 0; y < ah; y++) {
+        const rowOff = y * aw;
+        for (let x = 0; x < aw; x++) {
+          if (gray[rowOff + x] < thr) {
+            const yr = Math.round(y * ca - x * sa) + off;
+            if (yr >= 0 && yr < rows.length) rows[yr]++;
+          }
+        }
+      }
+      let s2 = 0; for (let i = 0; i < rows.length; i++) s2 += rows[i] * rows[i];
+      return s2 * (1 - Math.abs(ang) / 2200);
+    };
+    let best = 0, bestScore = -1;
+    for (let a = -90; a <= 90; a += 6) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
+    for (let a = best - 6; a <= best + 6; a += 1.5) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
+    for (let a = best - 1.5; a <= best + 1.5; a += 0.35) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
+
+    const rad = best * Math.PI / 180;
+    const nw = Math.round(Math.abs(bw * Math.cos(rad)) + Math.abs(bh * Math.sin(rad)));
+    const nh = Math.round(Math.abs(bh * Math.cos(rad)) + Math.abs(bw * Math.sin(rad)));
+    let rot = document.createElement('canvas'); rot.width = nw; rot.height = nh;
+    const rctx = rot.getContext('2d');
+    rctx.fillStyle = '#fff'; rctx.fillRect(0, 0, nw, nh);
+    rctx.translate(nw / 2, nh / 2); rctx.rotate(-rad);
+    rctx.drawImage(bmp, -bw / 2, -bh / 2);
+
+    const S = 300, csc = Math.min(1, S / Math.max(nw, nh));
+    const sw = Math.max(20, Math.round(nw * csc)), sh = Math.max(20, Math.round(nh * csc));
+    const small = document.createElement('canvas'); small.width = sw; small.height = sh;
+    const smctx = small.getContext('2d', { willReadFrequently: true });
+    smctx.drawImage(rot, 0, 0, sw, sh);
+    const sd = smctx.getImageData(0, 0, sw, sh).data;
+    const sg = new Uint8Array(sw * sh);
+    const hist0 = new Uint32Array(256);
+    for (let i = 0, p = 0; p < sg.length; i += 4, p++) {
+      const g = (sd[i] * 0.299 + sd[i + 1] * 0.587 + sd[i + 2] * 0.114) | 0;
+      sg[p] = g; hist0[g]++;
+    }
+    let acc = 0, paper = 255;
+    for (let i = 255; i >= 0; i--) { acc += hist0[i]; if (acc >= sw * sh * 0.25) { paper = i; break; } }
+    const cut = Math.max(70, paper * 0.72);
+    let x0 = sw, y0 = sh, x1 = 0, y1 = 0, found = 0;
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+      if (sg[y * sw + x] > cut) { found++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (found < sw * sh * 0.2) { x0 = 0; y0 = 0; x1 = sw - 1; y1 = sh - 1; }
+    const ex = Math.round((x1 - x0) * 0.004), ey = Math.round((y1 - y0) * 0.004);
+    const bx0 = Math.min(x0 + ex, x1), by0 = Math.min(y0 + ey, y1), bx1 = Math.max(x1 - ex, x0), by1 = Math.max(y1 - ey, y0);
+    const srcX = Math.max(0, bx0 / csc), srcY = Math.max(0, by0 / csc);
+    const srcW = Math.min(nw - srcX, Math.max(16, (bx1 - bx0) / csc)), srcH = Math.min(nh - srcY, Math.max(16, (by1 - by0) / csc));
+
+    const OUT = 1600;
+    const osc = Math.min(1, OUT / Math.max(srcW, srcH));
+    const fw = Math.max(24, Math.round(srcW * osc)), fh = Math.max(24, Math.round(srcH * osc));
+    const out = document.createElement('canvas'); out.width = fw; out.height = fh;
+    const octx = out.getContext('2d', { willReadFrequently: true });
+    octx.drawImage(rot, srcX, srcY, srcW, srcH, 0, 0, fw, fh);
+    const id = octx.getImageData(0, 0, fw, fh);
+    const px = id.data;
+    const N = fw * fh;
+    const g1 = new Float32Array(N);
+    for (let i = 0, p = 0; p < N; i += 4, p++) g1[p] = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+    const ii = new Float64Array((fw + 1) * (fh + 1));
+    for (let y = 0; y < fh; y++) {
+      let rowSum = 0;
+      for (let x = 0; x < fw; x++) {
+        rowSum += g1[y * fw + x];
+        ii[(y + 1) * (fw + 1) + (x + 1)] = ii[y * (fw + 1) + (x + 1)] + rowSum;
+      }
+    }
+    const r = Math.max(6, Math.round(Math.min(fw, fh) / 20));
+    const flat = new Float32Array(N);
+    for (let y = 0; y < fh; y++) {
+      const ya = Math.max(0, y - r), yb = Math.min(fh - 1, y + r);
+      for (let x = 0; x < fw; x++) {
+        const xa = Math.max(0, x - r), xb = Math.min(fw - 1, x + r);
+        const A2 = ii[yb * (fw + 1) + (xb + 1)] - ii[ya * (fw + 1) + (xb + 1)] - ii[yb * (fw + 1) + xa] + ii[ya * (fw + 1) + xa];
+        const area = (xb - xa + 1) * (yb - ya + 1);
+        const bg = A2 / area;
+        const v = g1[y * fw + x];
+        flat[y * fw + x] = Math.min(255, Math.max(0, 255 * (v / Math.max(bg, 12))));
+      }
+    }
+    const hist = new Uint32Array(256);
+    for (let p = 0; p < N; p++) hist[Math.min(255, Math.max(0, flat[p] | 0))]++;
+    const pct = q => { let a = 0, i = 0; for (; i < 256; i++) { a += hist[i]; if (a >= N * q) break; } return i; };
+    const lo = Math.min(pct(0.03), 130), hi = Math.max(pct(0.94), lo + 25);
+    for (let p = 0, i = 0; p < N; p++, i += 4) {
+      let v = (flat[p] - lo) / (hi - lo);
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      v = v < 0.5 ? v * 0.9 : 0.45 + (v - 0.5) * 1.1;
+      v = v > 0.9 ? 1 : v;
+      const g = Math.round(v * 255);
+      px[i] = px[i + 1] = px[i + 2] = g; px[i + 3] = 255;
+    }
+    octx.putImageData(id, 0, 0);
+
+    const gstat = cv => {
+      const sw0 = 240, sc0 = Math.min(1, sw0 / Math.max(cv.width, cv.height));
+      const w0 = Math.max(20, Math.round(cv.width * sc0)), h0 = Math.max(20, Math.round(cv.height * sc0));
+      const t = document.createElement('canvas'); t.width = w0; t.height = h0;
+      const tx = t.getContext('2d', { willReadFrequently: true });
+      tx.drawImage(cv, 0, 0, w0, h0);
+      const dd = tx.getImageData(0, 0, w0, h0).data;
+      const rows = new Float64Array(h0);
+      let tot = 0;
+      for (let y = 0; y < h0; y++) {
+        let sm = 0;
+        for (let x = 0; x < w0; x++) { const i = (y * w0 + x) * 4; sm += dd[i]; }
+        rows[y] = sm / w0; tot += rows[y];
+      }
+      const mean0 = tot / h0;
+      const cnt = (a, b2) => { let n = 0; for (let y = Math.floor(a); y < Math.floor(b2); y++) if (rows[y] < mean0 - 45) n++; return n; };
+      return { top: cnt(0, h0 * 0.28), bottom: cnt(h0 * 0.72, h0) };
+    };
+    const st0 = gstat(out);
+    let final = out;
+    if (st0.bottom > st0.top * 1.4 + 1) {
+      const flipc = document.createElement('canvas'); flipc.width = fw; flipc.height = fh;
+      const fx = flipc.getContext('2d');
+      fx.translate(fw / 2, fh / 2); fx.rotate(Math.PI);
+      fx.drawImage(out, -fw / 2, -fh / 2);
+      final = flipc;
+    }
+    return final.toDataURL('image/jpeg', 0.85);
+  } catch (e) {
+    console.warn('enhance failed', e);
+    return await plainPhoto(file);
+  }
+}
+
+function plainPhoto(file) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      const max = 1600, sc = Math.min(1, max / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      res(cv.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => res('');
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+/* ---------- تشغيل ---------- */
+window.addEventListener('hashchange', () => {
+  const h = (location.hash || '').replace(/^#/, '');
+  const q = h.split('?')[1] || '';
+  const one = new URLSearchParams(q).get('one');
+  const parts = h.split('?')[0].split('/').filter(Boolean);
+  window.scrollTo(0, 0);
+  if (parts[0] === 'o' && parts[1]) return renderOrder(parts[1]);
+  if (parts[0] === 'month' && parts[1]) return renderMonth(parts[1], one);
+  return renderHome();
+});
+window.addEventListener('beforeunload', () => { if (cur) { try { dbPut(cur); } catch (e) { } } });
+
+document.addEventListener('DOMContentLoaded', async () => {
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
+  route();
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) location.reload();
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then(r => { try { r.update(); } catch (e) { } })
+      .catch(() => { });
+  }
+});
