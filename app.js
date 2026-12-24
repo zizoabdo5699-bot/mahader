@@ -88,26 +88,26 @@ async function renderHome() {
   const cards = list.map(o => {
     const thumbs = o.photos.slice(0, 4).map(p => '<img src="' + p.dataUrl + '" alt="">').join('');
     return '<a class="ocard" href="#/o/' + o.id + '">' +
-      '<div class="main">' +
       '<div class="r1"><span class="no">' + esc(dateLabel(isoDate(o))) + '</span>' +
       '<span class="chip">' + arNum(o.photos.length) + ' صور</span></div>' +
       (thumbs ? '<div class="thumbs">' + thumbs + '</div>' : '<div class="noph">مفيش صور لسه — افتح الطلبية وارفع صورها</div>') +
-      '</div></a>';
+      '</a>';
   }).join('');
 
   const opts = months.map(m => '<option value="' + m + '"' + (m === sel ? ' selected' : '') + '>' + monthLabel(m) + '</option>').join('');
 
   $('#app').innerHTML =
-    '<div class="hero"><h1>محاضر استلام الطلبيات</h1><p>أبو السيد — إدارة والتشغيل</p>' +
-    '<div class="acts"><button class="btn" id="newBtn">+ محضر جديد</button>' +
-    '<button class="btn alt" id="monthPdf">PDF الشهر</button></div></div>' +
-    '<div class="wrap"><div class="filters"><select id="monthSel">' + opts + '</select>' +
-    '<span class="count">' + arNum(list.length) + ' طلبية في ' + monthLabel(sel) + '</span></div>' +
+    '<div class="hero"><div class="hero-in">' +
+    '<div class="hero-txt"><h1>محاضر استلام الطلبيات</h1><p>أبو السيد — إدارة والتشغيل</p></div>' +
+    '<div class="hero-acts"><button class="btn" id="newBtn">+ محضر جديد</button>' +
+    '<button class="btn alt" id="monthPdf">PDF الشهر</button></div></div></div>' +
+    '<div class="wrap"><div class="filters"><div class="fright"><select id="monthSel">' + opts + '</select>' +
+    '<span class="count">' + arNum(list.length) + ' طلبية</span></div></div>' +
     '<div class="olist">' + (cards || '<div class="empty"><span class="big">📄</span>مفيش محاضر في ' + monthLabel(sel) + '<br>ابدأ بمحضر جديد</div>') + '</div>' +
-    '<div style="margin-top:18px" class="note">صور المحاضر بتتظبط لوحدها لما ترفعها (تصحيح الميل + قص الحواف + تفتيح وتوضيح) وبتتخزن على الجهاز.</div>' +
+    '<div class="foot"><div class="note">صور المحاضر بتتظبط لوحدها لما ترفعها (تصحيح الميل + قص الحواف + تفتيح وتوضيح) وبتتخزن على الجهاز.</div>' +
     '<div class="acts2"><button class="btn ghost sm" id="backupBtn">نسخة احتياطية</button>' +
     '<button class="btn ghost sm" id="restoreBtn">استرجاع من نسخة</button>' +
-    '<input type="file" accept="application/json,.json" id="restoreInput" hidden></div></div>';
+    '<input type="file" accept="application/json,.json" id="restoreInput" hidden></div></div></div>';
 
   $('#newBtn').onclick = async () => { const o = newOrder(); await dbPut(o); window._autoPick = true; location.hash = '#/o/' + o.id; };
   $('#monthSel').onchange = e => { window._selMonth = e.target.value; renderHome(); };
@@ -234,13 +234,80 @@ function renderPhotos() {
   const s = $('.ttl .sub'); if (s) s.textContent = arNum(o.photos.length) + ' صور';
 }
 
+let lbOrder = null, lbIndex = 0, lbOpen = false, lbStartX = 0, lbStartY = 0, lbDX = 0;
+
 function viewPhoto(o, idx) {
-  const m = document.createElement('div');
-  m.className = 'lightbox';
-  m.innerHTML = '<img src="' + o.photos[idx].dataUrl + '" alt="">';
-  m.onclick = () => m.remove();
-  document.body.appendChild(m);
+  lbOrder = o; lbIndex = idx;
+  if (!lbOpen) { lbOpen = true; try { history.pushState({ lb: 1 }, ''); } catch (e) { } }
+  renderLightbox();
 }
+
+function renderLightbox() {
+  if (!lbOrder) return;
+  const n = lbOrder.photos.length;
+  if (lbIndex < 0) lbIndex = 0;
+  if (lbIndex > n - 1) lbIndex = n - 1;
+  let m = document.getElementById('lb');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'lb'; m.className = 'lightbox';
+    document.body.appendChild(m);
+    m.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) return;
+      lbStartX = e.touches[0].clientX; lbStartY = e.touches[0].clientY; lbDX = 0;
+    }, { passive: true });
+    m.addEventListener('touchmove', e => {
+      if (e.touches.length !== 1) return;
+      lbDX = e.touches[0].clientX - lbStartX;
+      const dy = e.touches[0].clientY - lbStartY;
+      if (Math.abs(lbDX) > Math.abs(dy)) {
+        const img = m.querySelector('.lb-stage img');
+        if (img) img.style.transform = 'translateX(' + (lbDX * 0.35) + 'px)';
+      }
+    }, { passive: true });
+    m.addEventListener('touchend', () => {
+      const img = m.querySelector('.lb-stage img');
+      if (img) img.style.transform = '';
+      if (Math.abs(lbDX) > 45) { if (lbDX < 0) lbStep(1); else lbStep(-1); }
+      lbDX = 0;
+    });
+  }
+  m.innerHTML =
+    '<div class="lb-top"><button class="lb-x" id="lbClose" aria-label="إغلاق">✕</button>' +
+    '<span class="lb-count">' + arNum(lbIndex + 1) + ' من ' + arNum(n) + '</span></div>' +
+    '<div class="lb-stage"><img src="' + lbOrder.photos[lbIndex].dataUrl + '" alt=""></div>' +
+    (n > 1 ? '<button class="lb-nav prev" id="lbPrev" aria-label="السابق">›</button><button class="lb-nav next" id="lbNext" aria-label="التالي">‹</button>' : '');
+  m.querySelector('#lbClose').onclick = () => closeLightbox(true);
+  const pv = m.querySelector('#lbPrev'), nx = m.querySelector('#lbNext');
+  if (pv) pv.onclick = () => lbStep(-1);
+  if (nx) nx.onclick = () => lbStep(1);
+}
+
+function lbStep(d) {
+  if (!lbOrder) return;
+  const n = lbOrder.photos.length;
+  if (n < 2) return;
+  lbIndex = (lbIndex + d + n) % n;
+  renderLightbox();
+}
+
+function closeLightbox(viaHistory) {
+  const m = document.getElementById('lb');
+  if (m) m.remove();
+  lbOpen = false; lbOrder = null;
+  if (viaHistory) { try { history.back(); } catch (e) { } }
+}
+
+window.addEventListener('popstate', () => {
+  if (lbOpen) closeLightbox(false);
+});
+
+document.addEventListener('keydown', e => {
+  if (!lbOpen) return;
+  if (e.key === 'Escape') closeLightbox(true);
+  else if (e.key === 'ArrowLeft') lbStep(1);
+  else if (e.key === 'ArrowRight') lbStep(-1);
+});
 
 /* ---------- صفحات الطباعة: صور بس ---------- */
 const SHEET_W = 1123, SHEET_H = 794;
@@ -669,6 +736,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(() => { });
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) location.reload();
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then(r => { try { r.update(); } catch (e) { } })
+      .catch(() => { });
   }
 });
