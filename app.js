@@ -20,6 +20,16 @@ function dateLabel(iso) {
 }
 const monthLabel = ym => { const [y, m] = ym.split('-'); return MONTHS[+m - 1] + ' ' + arNum(y); };
 
+/* ظهور الصور بتلاشي بسيط */
+function fadeImgs(root) {
+  (root || document).querySelectorAll('img:not(.fade):not(#lbImg)').forEach(im => {
+    im.classList.add('fade');
+    const done = () => im.classList.add('in');
+    if (im.complete && im.naturalWidth) requestAnimationFrame(done);
+    else { im.addEventListener('load', done, { once: true }); im.addEventListener('error', done, { once: true }); }
+  });
+}
+
 function toast(msg) {
   const t = $('#toast'); if (!t) return;
   t.textContent = msg; t.classList.add('on');
@@ -108,6 +118,8 @@ async function renderHome() {
     '<div class="acts2"><button class="btn ghost sm" id="backupBtn">نسخة احتياطية</button>' +
     '<button class="btn ghost sm" id="restoreBtn">استرجاع من نسخة</button>' +
     '<input type="file" accept="application/json,.json" id="restoreInput" hidden></div></div></div>';
+
+  fadeImgs();
 
   $('#newBtn').onclick = async () => { const o = newOrder(); await dbPut(o); window._autoPick = true; location.hash = '#/o/' + o.id; };
   $('#monthSel').onchange = e => { window._selMonth = e.target.value; renderHome(); };
@@ -237,6 +249,7 @@ function renderPhotos() {
   });
   const c = $('#photoCount'); if (c) c.textContent = arNum(o.photos.length) + ' صور';
   const s = $('.ttl .sub'); if (s) s.textContent = arNum(o.photos.length) + ' صور';
+  fadeImgs(g);
 }
 
 let lbOrder = null, lbIndex = 0, lbOpen = false;
@@ -616,6 +629,7 @@ async function renderMonth(ym, onlyId) {
       : '<div class="wrap"><div class="empty"><span class="big">📄</span>مفيش صور في ' + monthLabel(ym) + '</div></div>');
 
   $('#mback').onclick = () => { location.hash = onlyId ? '#/o/' + onlyId : '#/'; };
+  fadeImgs();
   $('#mprint').onclick = () => window.print();
   const build = async () => {
     const box = hiddenSheets(html);
