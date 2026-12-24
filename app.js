@@ -19,6 +19,7 @@ function dateLabel(iso) {
   return DAYS[d.getDay()] + ' ' + arNum(+p[2]) + ' ' + MONTHS[+p[1] - 1] + ' ' + arNum(p[0]);
 }
 const monthLabel = ym => { const [y, m] = ym.split('-'); return MONTHS[+m - 1] + ' ' + arNum(y); };
+const phLabel = n => n === 0 ? 'مفيش صور' : n === 1 ? 'صورة واحدة' : n === 2 ? 'صورتين' : n <= 10 ? arNum(n) + ' صور' : arNum(n) + ' صورة';
 
 /* ظهور الصور بتلاشي بسيط */
 function fadeImgs(root) {
@@ -99,7 +100,8 @@ async function renderHome() {
     const thumbs = o.photos.slice(0, 4).map(p => '<img src="' + p.dataUrl + '" alt="">').join('');
     return '<a class="ocard" href="#/o/' + o.id + '">' +
       '<div class="r1"><span class="no">' + esc(dateLabel(isoDate(o))) + '</span>' +
-      '<span class="chip">' + arNum(o.photos.length) + ' صور</span></div>' +
+      (o.photos.length ? '<span class="chip">' + phLabel(o.photos.length) + '</span>' : '') +
+      '</div>' +
       (thumbs ? '<div class="thumbs">' + thumbs + '</div>' : '<div class="noph">مفيش صور لسه — افتح الطلبية وارفع صورها</div>') +
       '</a>';
   }).join('');
@@ -168,35 +170,85 @@ function scheduleSave() {
   saveTimer = setTimeout(() => { saveNow(); }, 400);
 }
 
+/* أيقونات بسيطة */
+const ICONS = {
+  cal: '<rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 3v4M16 3v4M4 11h16"/>',
+  cam: '<path d="M4 8h3l1.4-2h7.2L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.2"/>',
+  plus: '<path d="M12 6v12M6 12h12"/>',
+  trash: '<path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 13h9.2l.9-13"/>',
+  share: '<path d="M12 16V4M8.2 7.8 12 4l3.8 3.8M5 14v5.5h14V14"/>',
+  print: '<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><path d="M7 14h10v6H7z"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11.2v5M12 8.2h.01"/>',
+  img: '<rect x="3.5" y="5" width="17" height="14" rx="2.2"/><circle cx="9" cy="10" r="1.5"/><path d="m5 17 4.6-4.6 2.9 2.9L16 12l3.2 3.2"/>',
+  gear: '<circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/>'
+};
+function ico(name, cls) {
+  return '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+}
+function dateParts(iso) {
+  const p = String(iso || '').split('-');
+  if (p.length !== 3) return { big: fmtDateAR(iso), wd: '' };
+  const d = new Date(+p[0], +p[1] - 1, +p[2]);
+  return { big: arNum(+p[2]) + ' ' + MONTHS[+p[1] - 1] + ' ' + arNum(p[0]), wd: DAYS[d.getDay()] };
+}
+
+function upButtons(has) {
+  const coarse = window.matchMedia('(pointer:coarse)').matches;
+  if (!coarse) return '<button class="btn ghost" id="galBtn">' + ico('img') + '<span>' + (has ? 'ضيف صورة' : 'اختار صورة') + '</span></button>';
+  if (has) return '<button class="btn ghost sm" id="camBtn">' + ico('cam') + '<span>صوّر</span></button>' +
+    '<button class="btn ghost sm" id="galBtn">' + ico('img') + '<span>من الجاليري</span></button>';
+  return '<button class="btn" id="camBtn">' + ico('cam') + '<span>صوّر المحضر</span></button>' +
+    '<button class="btn ghost" id="galBtn">' + ico('img') + '<span>اختار من الجاليري</span></button>';
+}
+
 function renderOrderBody() {
   const o = cur;
+  const dt = dateParts(isoDate(o));
+  const has = o.photos.length > 0;
   $('#app').innerHTML =
-    '<div class="bar no-print"><button class="ico" id="back">→</button>' +
-    '<div class="ttl">' + esc(dateLabel(isoDate(o))) + '<span class="sub">' + arNum(o.photos.length) + ' صور</span></div>' +
-    '<span class="saveflag" id="saveflag"></span></div>' +
-    '<div class="wrap">' +
-    '<div class="card"><h2>تاريخ الطلبية</h2>' +
-    '<div class="field"><input type="date" id="dateInput" value="' + esc(isoDate(o)) + '"></div>' +
-    '<div class="hint2">بتقدر تغيّر التاريخ في أي وقت — الترتيب في قايمة الشهر وفي PDF بيمشي على التاريخ ده.</div></div>' +
-
-    '<div class="card photo-first"><h2>صور المحضر<span class="sp"></span><span class="hint" id="photoCount">' + arNum(o.photos.length) + ' صور</span></h2>' +
-    '<div class="upload" id="uploadBox"><span class="big">📷</span>ارفع صور المحضر اللي كتبته بإيدك' +
-    '<small>بتتظبط لوحدها: تصحيح الميل، قص الحواف، تفتيح وتوضيح — وتتخزن مع الطلبية ومش بتضيع</small>' +
-    '<input type="file" accept="image/*" multiple id="photoInput" hidden></div>' +
-    '<div class="pgrid" id="photoGrid"></div></div>' +
-
-    '<div class="note">كل صورة بتتظبط وتتحفظ لوحدها. تقدر تفتح الطلبية في أي وقت وتزوّد صور.</div>' +
-    '<div class="acts2"><button class="btn ghost sm" id="delOrder">حذف الطلبية</button></div>' +
+    '<div class="obar no-print">' +
+      '<button class="ico" id="back" aria-label="رجوع">→</button>' +
+      '<div class="obar-txt">' +
+        '<div class="obar-date" id="oDate">' + esc(dt.big) + '</div>' +
+        '<div class="obar-meta"><span id="oMeta">' + esc(dt.wd) + ' · ' + phLabel(o.photos.length) + '</span>' +
+        '<span class="sep"></span><span class="saveflag" id="saveflag">اتحفظ ✓</span></div>' +
+      '</div>' +
     '</div>' +
-    '<div class="actions no-print"><button class="btn ghost" id="shareBtn">مشاركة</button>' +
-    '<button class="btn" id="printBtn">معاينة / طباعة</button></div>';
+    '<div class="wrap">' +
+      '<div class="card">' +
+        '<div class="sec">' + ico('cal') + '<span>تاريخ الطلبية</span></div>' +
+        '<div class="field"><input type="date" id="dateInput" value="' + esc(isoDate(o)) + '"></div>' +
+        '<div class="hint2">' + ico('info') + '<span>الترتيب في الشهر وفي PDF بيمشي على التاريخ ده.</span></div>' +
+      '</div>' +
+      '<div class="card photo-first">' +
+        '<div class="sec">' + ico('cam') + '<span>صور المحضر</span><span class="sp"></span>' +
+          (has ? '<span class="chip" id="photoCount">' + phLabel(o.photos.length) + '</span>' : '') + '</div>' +
+        (has
+          ? '<div class="upbtns has">' + upButtons(true) + '</div>'
+          : '<div class="upload"><span class="cam">' + ico('cam', 'lg') + '</span>' +
+            '<b>ارفع صور المحضر</b><small>بتتظبط لوحدها: تصحيح الميل، قص الحواف، تفتيح وتوضيح</small>' +
+            '<div class="upbtns">' + upButtons(false) + '</div></div>') +
+        '<input type="file" accept="image/*" multiple id="photoInput" hidden>' +
+        '<input type="file" accept="image/*" capture="environment" id="camInput" hidden>' +
+        '<div class="pgrid" id="photoGrid"></div>' +
+      '</div>' +
+      '<div class="card quiet">' +
+        '<div class="sec">' + ico('gear') + '<span>خيارات</span></div>' +
+        '<button class="btn danger block" id="delOrder">' + ico('trash') + '<span>حذف الطلبية</span></button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="actions no-print">' +
+      '<button class="btn ghost" id="shareBtn">' + ico('share') + '<span>مشاركة</span></button>' +
+      '<button class="btn" id="printBtn">' + ico('print') + '<span>معاينة / طباعة</span></button>' +
+    '</div>';
 
   $('#back').onclick = () => { saveNow(); location.hash = '#/'; };
   $('#dateInput').onchange = e => {
     o.date = e.target.value || o.date;
     saveNow();
-    const t = $('.ttl');
-    if (t) t.innerHTML = esc(dateLabel(isoDate(o))) + '<span class="sub">' + arNum(o.photos.length) + ' صور</span>';
+    const dt2 = dateParts(isoDate(o));
+    const dEl = $('#oDate'); if (dEl) dEl.textContent = dt2.big;
+    const mEl = $('#oMeta'); if (mEl) mEl.textContent = dt2.wd + ' · ' + phLabel(o.photos.length);
   };
   $('#shareBtn').onclick = () => shareOrder(o);
   $('#printBtn').onclick = () => { saveNow(); location.hash = '#/month/' + monthKey(o) + '?one=' + o.id; };
@@ -204,7 +256,7 @@ function renderOrderBody() {
     if (!confirm('تحذف الطلبية وصورها نهائي؟')) return;
     await dbDel(o.id); cur = null; location.hash = '#/';
   };
-  $('#photoInput').onchange = async e => {
+  const addPhotos = async e => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
     try {
@@ -220,11 +272,15 @@ function renderOrderBody() {
         await saveNow();
       }
       renderOrderBody();
-      toast('اتضافت ' + arNum(files.length) + ' صورة واتظبطت');
+      toast(files.length === 1 ? 'اتضافت صورة واتظبطت' : 'اتضافت ' + arNum(files.length) + ' صور واتظبطت');
     } catch (err) { console.warn('photo failed', err); toast('في صورة مش اتظبطت'); }
     finally { busy(false); }
   };
-  $('#uploadBox').onclick = () => $('#photoInput').click();
+  $('#photoInput').onchange = addPhotos;
+  $('#camInput').onchange = addPhotos;
+  const camB = $('#camBtn'), galB = $('#galBtn');
+  if (camB) camB.onclick = () => $('#camInput').click();
+  if (galB) galB.onclick = () => $('#photoInput').click();
   renderPhotos();
   const flag = $('#saveflag'); if (flag) flag.textContent = 'اتحفظ ✓';
   if (window._autoPick) { window._autoPick = false; const pi = $('#photoInput'); if (pi) setTimeout(() => pi.click(), 250); }
@@ -247,8 +303,8 @@ function renderPhotos() {
   g.querySelectorAll('[data-view]').forEach(img => {
     img.onclick = () => viewPhoto(o, +img.dataset.view);
   });
-  const c = $('#photoCount'); if (c) c.textContent = arNum(o.photos.length) + ' صور';
-  const s = $('.ttl .sub'); if (s) s.textContent = arNum(o.photos.length) + ' صور';
+  const c = $('#photoCount'); if (c) c.textContent = phLabel(o.photos.length);
+  const m = $('#oMeta'); if (m) m.textContent = dateParts(isoDate(o)).wd + ' · ' + phLabel(o.photos.length);
   fadeImgs(g);
 }
 
