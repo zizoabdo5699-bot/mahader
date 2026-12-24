@@ -199,9 +199,14 @@ function renderOrderBody() {
       busy(true, 'بيظبط الصور…');
       for (const f of files) {
         const dataUrl = await enhancePhoto(f);
-        if (dataUrl) o.photos.push({ id: uid(), dataUrl, at: new Date().toISOString() });
+        if (dataUrl) o.photos.push({ id: uid(), dataUrl, orig: await origDataUrl(f), at: new Date().toISOString() });
       }
-      await saveNow();
+      try { await saveNow(); }
+      catch (e) {
+        /* لو المساحة ضاقت: نشيل الأصل ونحاول تاني */
+        o.photos.forEach(ph => { if (ph.orig) delete ph.orig; });
+        await saveNow();
+      }
       renderOrderBody();
       toast('اتضافت ' + arNum(files.length) + ' صورة واتظبطت');
     } catch (err) { console.warn('photo failed', err); toast('في صورة مش اتظبطت'); }
@@ -235,12 +240,15 @@ function renderPhotos() {
 }
 
 let lbOrder = null, lbIndex = 0, lbOpen = false;
-let lbZoom = 1, lbRot = 0, lbTX = 0, lbTY = 0, lbFit = false;
-let tStartX = 0, tStartY = 0, tDX = 0, tDY = 0, pinchStart = 0, zoomStart = 1, lastTap = 0, panStartX = 0, panStartY = 0, tapTimer = 0;
+let lbZoom = 1, lbRot = 0, lbTX = 0, lbTY = 0;
+let lbMode = 'enh';
+try { if (localStorage.getItem('mahader.viewMode') === 'orig') lbMode = 'orig'; } catch (e) { }
+function photoSrc(ph) { return (lbMode === 'orig' && ph && ph.orig) ? ph.orig : (ph ? ph.dataUrl : ''); }
+let tStartX = 0, tStartY = 0, tDX = 0, tDY = 0, pinchStart = 0, zoomStart = 1, lastTap = 0, panStartX = 0, panStartY = 0;
 
 function viewPhoto(o, idx) {
   lbOrder = o; lbIndex = idx;
-  lbZoom = 1; lbRot = 0; lbTX = 0; lbTY = 0; lbFit = false;
+  lbZoom = 1; lbRot = 0; lbTX = 0; lbTY = 0;
   if (!lbOpen) { lbOpen = true; try { history.pushState({ lb: 1 }, ''); } catch (e) { } }
   renderLightbox();
 }
@@ -255,7 +263,7 @@ function lbMetrics() {
   const rw = swap ? ih : iw, rh = swap ? iw : ih;
   const contain = Math.min(sw2 / rw, sh2 / rh);
   const cover = Math.max(sw2 / rw, sh2 / rh);
-  return { iw, ih, sw: sw2, sh: sh2, rw, rh, contain, cover, base: lbFit ? contain : cover };
+  return { iw, ih, sw: sw2, sh: sh2, rw, rh, contain, cover, base: contain };
 }
 
 function applyLbTransform() {
@@ -290,12 +298,24 @@ function renderLightbox() {
   m.innerHTML =
     '<div class="lb-top">' +
     '<div class="lb-tools"><button class="lb-x" id="lbClose" aria-label="إغلاق">✕</button>' +
-    '<button class="lb-x" id="lbRot" aria-label="تدوير">⟳</button></div>' +
+    '<button class="lb-x" id="lbRot" aria-label="تدوير">⟳</button>' +
+    (lbOrder.photos[lbIndex] && lbOrder.photos[lbIndex].orig ? '<button class="lb-x lb-mode" id="lbMode">' + (lbMode === 'orig' ? 'الأصلي' : 'المحسّن') + '</button>' : '') +
+    '</div>' +
     '<span class="lb-count">' + arNum(lbIndex + 1) + ' من ' + arNum(n) + '</span></div>' +
-    '<div class="lb-stage"><img id="lbImg" src="' + lbOrder.photos[lbIndex].dataUrl + '" alt=""></div>' +
+    '<div class="lb-stage"><img id="lbImg" src="' + photoSrc(lbOrder.photos[lbIndex]) + '" alt=""></div>' +
     (n > 1 ? '<button class="lb-nav prev" id="lbPrev" aria-label="السابق">›</button><button class="lb-nav next" id="lbNext" aria-label="التالي">‹</button>' : '');
   m.querySelector('#lbClose').onclick = () => closeLightbox(true);
   m.querySelector('#lbRot').onclick = () => { lbRot = (lbRot + 90) % 360; applyLbTransform(); };
+  const mb = m.querySelector('#lbMode');
+  if (mb) mb.onclick = () => {
+    lbMode = lbMode === 'orig' ? 'enh' : 'orig';
+    try { localStorage.setItem('mahader.viewMode', lbMode); } catch (e) { }
+    mb.textContent = lbMode === 'orig' ? 'الأصلي' : 'المحسّن';
+    const im2 = m.querySelector('#lbImg');
+    lbZoom = 1; lbTX = 0; lbTY = 0;
+    if (im2) { im2.src = photoSrc(lbOrder.photos[lbIndex]); }
+    applyLbTransform();
+  };
   const pv = m.querySelector('#lbPrev'), nx = m.querySelector('#lbNext');
   if (pv) pv.onclick = () => { resetZoom(); lbStep(-1); };
   if (nx) nx.onclick = () => { resetZoom(); lbStep(1); };
@@ -304,17 +324,9 @@ function renderLightbox() {
     img.onclick = () => {
       const now = Date.now();
       if (now - lastTap < 320) {
-        clearTimeout(tapTimer);
         if (lbZoom > 1) resetZoom(); else { lbZoom = 2.4; lbTX = 0; lbTY = 0; applyLbTransform(); }
         lastTap = 0;
-        return;
-      }
-      lastTap = now;
-      clearTimeout(tapTimer);
-      tapTimer = setTimeout(() => {
-        lbFit = !lbFit; lbTX = 0; lbTY = 0; lbZoom = 1;
-        applyLbTransform();
-      }, 300);
+      } else lastTap = now;
     };
     img.onload = applyLbTransform;
     applyLbTransform();
@@ -380,7 +392,7 @@ function lbStep(d) {
   const n = lbOrder.photos.length;
   if (n < 2) return;
   lbIndex = (lbIndex + d + n) % n;
-  lbZoom = 1; lbTX = 0; lbTY = 0; lbFit = false;
+  lbZoom = 1; lbTX = 0; lbTY = 0;
   renderLightbox();
 }
 
@@ -639,6 +651,17 @@ function loadBitmap(file) {
   });
 }
 
+function origDataUrl(file) {
+  return new Promise(res => {
+    try {
+      const fr = new FileReader();
+      fr.onload = () => res(String(fr.result || ''));
+      fr.onerror = () => res('');
+      fr.readAsDataURL(file);
+    } catch (e) { res(''); }
+  });
+}
+
 async function enhancePhoto(file) {
   let bmp;
   try { bmp = await loadBitmap(file); } catch (e) { bmp = null; }
@@ -718,7 +741,7 @@ async function enhancePhoto(file) {
     const srcX = Math.max(0, bx0 / csc), srcY = Math.max(0, by0 / csc);
     const srcW = Math.min(nw - srcX, Math.max(16, (bx1 - bx0) / csc)), srcH = Math.min(nh - srcY, Math.max(16, (by1 - by0) / csc));
 
-    const OUT = 2000;
+    const OUT = 2800;
     const osc = Math.min(1, OUT / Math.max(srcW, srcH));
     const fw = Math.max(24, Math.round(srcW * osc)), fh = Math.max(24, Math.round(srcH * osc));
     const out = document.createElement('canvas'); out.width = fw; out.height = fh;
@@ -727,8 +750,25 @@ async function enhancePhoto(file) {
     const id = octx.getImageData(0, 0, fw, fh);
     const px = id.data;
     const N = fw * fh;
+    /* توازن أبيض: نخلي الورقة متعادلة اللون */
+    let wr = 0, wg = 0, wb = 0, wn = 0;
+    for (let i2 = 0; i2 < px.length; i2 += 4) {
+      const l = px[i2] * 0.299 + px[i2 + 1] * 0.587 + px[i2 + 2] * 0.114;
+      if (l > 185) { wr += px[i2]; wg += px[i2 + 1]; wb += px[i2 + 2]; wn++; }
+    }
+    let kr = 1, kg = 1, kb = 1;
+    if (wn > 60) {
+      const mr = wr / wn, mg = wg / wn, mb = wb / wn;
+      const mid = (mr + mg + mb) / 3;
+      const cl = v => Math.min(1.5, Math.max(0.66, v));
+      kr = cl(mid / Math.max(1, mr)); kg = cl(mid / Math.max(1, mg)); kb = cl(mid / Math.max(1, mb));
+    }
     const g1 = new Float32Array(N);
-    for (let i = 0, p = 0; p < N; i += 4, p++) g1[p] = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+    for (let i2 = 0, p2 = 0; p2 < N; i2 += 4, p2++) {
+      const v = px[i2] * kr * 0.299 + px[i2 + 1] * kg * 0.587 + px[i2 + 2] * kb * 0.114;
+      g1[p2] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+    /* خلفية محلية ناعمة — تفتيح الظل من غير تضخيم النويز */
     const ii = new Float64Array((fw + 1) * (fh + 1));
     for (let y = 0; y < fh; y++) {
       let rowSum = 0;
@@ -737,37 +777,47 @@ async function enhancePhoto(file) {
         ii[(y + 1) * (fw + 1) + (x + 1)] = ii[y * (fw + 1) + (x + 1)] + rowSum;
       }
     }
-    const r = Math.max(6, Math.round(Math.min(fw, fh) / 20));
-    const flat = new Float32Array(N);
+    const rad2 = Math.max(8, Math.round(Math.min(fw, fh) / 14));
+    const bgA = new Float32Array(N);
     for (let y = 0; y < fh; y++) {
-      const ya = Math.max(0, y - r), yb = Math.min(fh - 1, y + r);
+      const ya = Math.max(0, y - rad2), yb = Math.min(fh - 1, y + rad2);
       for (let x = 0; x < fw; x++) {
-        const xa = Math.max(0, x - r), xb = Math.min(fw - 1, x + r);
+        const xa = Math.max(0, x - rad2), xb = Math.min(fw - 1, x + rad2);
         const A2 = ii[yb * (fw + 1) + (xb + 1)] - ii[ya * (fw + 1) + (xb + 1)] - ii[yb * (fw + 1) + xa] + ii[ya * (fw + 1) + xa];
-        const area = (xb - xa + 1) * (yb - ya + 1);
-        const bg = A2 / area;
-        const v = g1[y * fw + x];
-        flat[y * fw + x] = Math.min(255, Math.max(0, 255 * (v / Math.max(bg, 12))));
+        bgA[y * fw + x] = A2 / ((xb - xa + 1) * (yb - ya + 1));
       }
     }
-    const hist = new Uint32Array(256);
-    for (let p = 0; p < N; p++) hist[Math.min(255, Math.max(0, flat[p] | 0))]++;
-    const pct = q => { let a = 0, i = 0; for (; i < 256; i++) { a += hist[i]; if (a >= N * q) break; } return i; };
-    const lo = Math.min(pct(0.05), 120), hi = Math.max(pct(0.90), lo + 22);
-    const grey = new Float32Array(N);
-    for (let p = 0; p < N; p++) {
-      let v = (flat[p] - lo) / (hi - lo);
-      v = v < 0 ? 0 : v > 1 ? 1 : v;
-      v = Math.pow(v, 1.12);
-      v = v < 0.5 ? v * 0.86 : 0.43 + (v - 0.5) * 1.14;
-      if (v > 0.80) v = 1;
-      grey[p] = v * 255;
+    /* مستوى الورقة = النسبة العليا من السطوع */
+    const histP = new Uint32Array(256);
+    for (let p2 = 0; p2 < N; p2++) histP[Math.min(255, Math.max(0, bgA[p2] | 0))]++;
+    let accP = 0, paperLvl = 235;
+    for (let v = 255; v >= 0; v--) { accP += histP[v]; if (accP >= N * 0.30) { paperLvl = v; break; } }
+    const floor = Math.max(90, paperLvl * 0.82);
+    const flat = new Float32Array(N);
+    for (let p2 = 0; p2 < N; p2++) {
+      const den = Math.max(bgA[p2], floor);
+      flat[p2] = Math.min(255, 255 * (g1[p2] / den));
     }
+    /* مستويات معتدلة + سطوع + تباين خفيف */
+    const hist = new Uint32Array(256);
+    for (let p2 = 0; p2 < N; p2++) hist[Math.min(255, Math.max(0, flat[p2] | 0))]++;
+    const pct = q => { let a = 0, i3 = 0; for (; i3 < 256; i3++) { a += hist[i3]; if (a >= N * q) break; } return i3; };
+    const lo = Math.min(pct(0.02), 110), hi = Math.max(pct(0.88), lo + 30);
+    const grey = new Float32Array(N);
+    for (let p2 = 0; p2 < N; p2++) {
+      let v = (flat[p2] - lo) / (hi - lo);
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      v = Math.pow(v, 0.96);
+      v = 0.5 + (v - 0.5) * 1.08;
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      grey[p2] = v * 252;
+    }
+    /* unsharp خفيف */
     const sharp = new Float32Array(N);
-    const AMT = 0.85;
+    const AMT = 0.35;
     for (let y = 0; y < fh; y++) {
       for (let x = 0; x < fw; x++) {
-        const p = y * fw + x;
+        const p2 = y * fw + x;
         let sum = 0, n = 0;
         for (let dy = -1; dy <= 1; dy++) {
           const yy = y + dy; if (yy < 0 || yy >= fh) continue;
@@ -777,8 +827,8 @@ async function enhancePhoto(file) {
           }
         }
         const blur = sum / n;
-        let v = grey[p] + AMT * (grey[p] - blur);
-        sharp[p] = v < 0 ? 0 : v > 255 ? 255 : v;
+        let v = grey[p2] + AMT * (grey[p2] - blur);
+        sharp[p2] = v < 0 ? 0 : v > 255 ? 255 : v;
       }
     }
     for (let p = 0, i = 0; p < N; p++, i += 4) {
@@ -831,7 +881,7 @@ async function enhancePhoto(file) {
       fx.drawImage(trimmed, -trimmed.width / 2, -trimmed.height / 2);
       final = flipc;
     }
-    return final.toDataURL('image/jpeg', 0.9);
+    return final.toDataURL('image/jpeg', 0.92);
   } catch (e) {
     console.warn('enhance failed', e);
     return await plainPhoto(file);
