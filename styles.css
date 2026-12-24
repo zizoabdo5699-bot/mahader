@@ -211,4 +211,5 @@ input,select,textarea{font-family:inherit;font-size:16px;color:var(--ink)}
 /* عارض الصور — ملء الشاشة + زوم */
 .lb-stage{padding:0;overflow:hidden;touch-action:none;position:relative;width:100%;align-self:stretch}
 .lb-stage img{position:absolute;left:50%;top:50%;max-width:none;max-height:none;width:auto;height:auto;transform-origin:center center;will-change:transform;transition:none}
-.lb-tools{display:flex;gap:8px}
+.lb-tools{display:flex;gap:8px;align-items:center}
+.lb-mode{width:auto;min-width:78px;padding:0 14px;border-radius:999px;font-size:13px;font-family:inherit}
