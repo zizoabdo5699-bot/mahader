@@ -1,7 +1,5 @@
-/* ===== محاضر استلام الطلبيات — التطبيق ===== */
-'use strict';
+/* ================= محاضر استلام الطلبيات — نسخة مبسّطة: تاريخ + صور ================= */
 
-/* ---------- أدوات ---------- */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const ARD = '٠١٢٣٤٥٦٧٨٩';
@@ -9,36 +7,41 @@ const arNum = v => String(v == null ? '' : v).replace(/[0-9]/g, d => ARD[+d]);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => 'ord-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+const DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 const isoDate = o => o.date || (o.createdAt || '').slice(0, 10) || todayISO();
 const monthKey = o => isoDate(o).slice(0, 7);
 const fmtDateAR = iso => { if (!iso) return ''; const p = String(iso).split('-'); return p.length === 3 ? arNum(p[0] + '/' + p[1] + '/' + p[2]) : arNum(iso); };
-const fmtTimeAR = t => {
-  if (!t) return '';
-  const m = String(t).match(/^(\d{1,2}):(\d{2})/); if (!m) return arNum(t);
-  let h = +m[1]; const mi = m[2]; const ap = h >= 12 ? 'م' : 'ص'; h = h % 12; if (h === 0) h = 12;
-  return arNum(h + ':' + mi) + ' ' + ap;
-};
+function dateLabel(iso) {
+  const p = String(iso || '').split('-');
+  if (p.length !== 3) return fmtDateAR(iso);
+  const d = new Date(+p[0], +p[1] - 1, +p[2]);
+  return DAYS[d.getDay()] + ' ' + arNum(+p[2]) + ' ' + MONTHS[+p[1] - 1] + ' ' + arNum(p[0]);
+}
 const monthLabel = ym => { const [y, m] = ym.split('-'); return MONTHS[+m - 1] + ' ' + arNum(y); };
 
 function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 2200);
+  const t = $('#toast'); if (!t) return;
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);
 }
 function busy(on, txt) {
-  const b = $('#busy'); if (txt) $('#busyText').textContent = txt;
-  b.hidden = !on;
+  const b = $('#busy'); if (!b) return;
+  if (txt) b.querySelector('span').textContent = txt;
+  b.classList.toggle('on', !!on);
 }
 
 /* ---------- قاعدة البيانات ---------- */
 const DB_NAME = 'mahader-db', DB_VER = 1;
 let _db = null;
 function dbOpen() {
+  if (_db) return Promise.resolve(_db);
   return new Promise((res, rej) => {
-    if (_db) return res(_db);
     const r = indexedDB.open(DB_NAME, DB_VER);
-    r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('orders')) db.createObjectStore('orders', { keyPath: 'id' }); };
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      if (!db.objectStoreNames.contains('orders')) db.createObjectStore('orders', { keyPath: 'id' });
+    };
     r.onsuccess = () => { _db = r.result; res(_db); };
     r.onerror = () => rej(r.error);
   });
@@ -51,94 +54,44 @@ const dbGet = id => txStore('readonly').then(s => new Promise((res, rej) => { co
 const dbPut = o => txStore('readwrite').then(s => new Promise((res, rej) => { const q = s.put(o); q.onsuccess = () => res(true); q.onerror = () => rej(q.error); }));
 const dbDel = id => txStore('readwrite').then(s => new Promise((res, rej) => { const q = s.delete(id); q.onsuccess = () => res(true); q.onerror = () => rej(q.error); }));
 
-/* ---------- نموذج المحضر ---------- */
-const DECISIONS = [
-  { v: 'full', t: 'قبول كامل' },
-  { v: 'partial', t: 'قبول جزئي مع رفض المخالفات' },
-  { v: 'reject', t: 'رفض كامل للطلبية' }
-];
-const ITEM_COLS = [
-  { k: 'name', t: 'الصنف / رقم الدفعة', wide: true },
-  { k: 'qty', t: 'الكمية المستلمة' },
-  { k: 'expiry', t: 'تاريخ الصلاحية' },
-  { k: 'heat', t: 'الحرارة' },
-  { k: 'texture', t: 'القوام' },
-  { k: 'allergy', t: 'التحاسس' },
-  { k: 'visual', t: 'الفحص الظاهرى (البرطمان / كانز)' },
-  { k: 'carton', t: 'نظافة الكرتون' },
-  { k: 'impurities', t: 'الشوائب وجودة المنتج' },
-  { k: 'shape', t: 'شكل البيل' }
-];
-const VIO_COLS = [
-  { k: 'name', t: 'الصنف' },
-  { k: 'type', t: 'نوع المخالفة' },
-  { k: 'qty', t: 'الكمية المرفوضة' }
-];
-const VIO_CHECKS = [
-  { k: 'photographed', t: 'تم التصوير' },
-  { k: 'rejectedSystem', t: 'تم الرفض على السيستم' },
-  { k: 'sentGroup', t: 'تم الإرسال على الجروب' },
-  { k: 'returnedTransport', t: 'تم الإرجاع مع النقل' }
-];
-const emptyItem = () => ({ name: '', qty: '', expiry: '', heat: '', texture: '', allergy: '', visual: '', carton: '', impurities: '', shape: '', decision: '' });
-const emptyVio = () => ({ name: '', type: '', qty: '', photographed: false, rejectedSystem: false, sentGroup: false, returnedTransport: false });
-
 function newOrder() {
-  return {
-    id: uid(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    reportNo: '', date: todayISO(), branchName: '', branchCode: '', receiveTime: nowHM(),
-    orderNo: '', truckDriver: '',
-    items: [emptyItem(), emptyItem(), emptyItem()],
-    violations: [emptyVio(), emptyVio()],
-    finalDecision: '', notes: '', sigBranch: '', sigDriver: '', sigArea: '',
-    photos: []
-  };
+  return { id: uid(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), date: todayISO(), photos: [] };
 }
 function normalize(o) {
-  o.items = Array.isArray(o.items) ? o.items : [];
-  o.violations = Array.isArray(o.violations) ? o.violations : [];
   o.photos = Array.isArray(o.photos) ? o.photos : [];
+  if (!o.date) o.date = isoDate(o);
   return o;
 }
-
-/* ---------- حالة ---------- */
-let orders = [];
 
 /* ---------- التوجيه ---------- */
 function route() {
   const h = (location.hash || '#/').replace(/^#/, '');
   const parts = h.split('/').filter(Boolean);
   window.scrollTo(0, 0);
-  if (parts[0] === 'order' && parts[1]) return renderEditor(parts[1]);
-  if (parts[0] === 'print' && parts[1]) return renderPrint(parts[1]);
+  if (parts[0] === 'o' && parts[1]) return renderOrder(parts[1]);
   if (parts[0] === 'month' && parts[1]) return renderMonth(parts[1]);
   return renderHome();
 }
 
 /* ---------- الرئيسية ---------- */
 async function renderHome() {
-  orders = (await dbAll()).map(normalize);
+  const orders = (await dbAll()).map(normalize);
   const months = Array.from(new Set(orders.map(monthKey))).sort().reverse();
-  const cur = new Date().toISOString().slice(0, 7);
-  if (!months.includes(cur)) months.unshift(cur);
-  const sel = (window._selMonth && months.includes(window._selMonth)) ? window._selMonth : cur;
+  const curM = todayISO().slice(0, 7);
+  if (!months.includes(curM)) months.unshift(curM);
+  const sel = (window._selMonth && months.includes(window._selMonth)) ? window._selMonth : curM;
   window._selMonth = sel;
 
-  const list = orders.filter(o => monthKey(o) === sel).sort((a, b) => (isoDate(a) + (a.reportNo || '')).localeCompare(isoDate(b) + (b.reportNo || '')));
+  const list = orders.filter(o => monthKey(o) === sel)
+    .sort((a, b) => isoDate(b).localeCompare(isoDate(a)) || (b.createdAt || '').localeCompare(a.createdAt || ''));
 
   const cards = list.map(o => {
-    const d = DECISIONS.find(x => x.v === o.finalDecision);
-    const cls = o.finalDecision === 'full' ? 'ok' : o.finalDecision === 'partial' ? 'warn' : o.finalDecision === 'reject' ? 'bad' : '';
     const thumbs = o.photos.slice(0, 4).map(p => '<img src="' + p.dataUrl + '" alt="">').join('');
-    return '<a class="ocard" href="#/order/' + o.id + '">' +
-      '<span class="dot"></span><div class="main">' +
-      '<div class="r1"><span class="no">' + (o.reportNo ? 'محضر ' + esc(arNum(o.reportNo)) : 'محضر بدون رقم') + '</span>' +
-      (d ? '<span class="chip ' + cls + '">' + esc(d.t) + '</span>' : '<span class="chip">لسه محددتش القرار</span>') + '</div>' +
-      '<div class="meta"><span>' + fmtDateAR(isoDate(o)) + '</span>' +
-      (o.branchName ? '<span>' + esc(o.branchName) + '</span>' : '') +
-      (o.orderNo ? '<span>طلبية ' + esc(arNum(o.orderNo)) + '</span>' : '') +
-      '<span>' + arNum(o.photos.length) + ' صور</span></div>' +
-      (thumbs ? '<div class="thumbs">' + thumbs + '</div>' : '') +
+    return '<a class="ocard" href="#/o/' + o.id + '">' +
+      '<div class="main">' +
+      '<div class="r1"><span class="no">' + esc(dateLabel(isoDate(o))) + '</span>' +
+      '<span class="chip">' + arNum(o.photos.length) + ' صور</span></div>' +
+      (thumbs ? '<div class="thumbs">' + thumbs + '</div>' : '<div class="noph">مفيش صور لسه — افتح الطلبية وارفع صورها</div>') +
       '</div></a>';
   }).join('');
 
@@ -147,22 +100,22 @@ async function renderHome() {
   $('#app').innerHTML =
     '<div class="hero"><h1>محاضر استلام الطلبيات</h1><p>أبو السيد — إدارة والتشغيل</p>' +
     '<div class="acts"><button class="btn" id="newBtn">+ محضر جديد</button>' +
-    '<button class="btn alt" id="monthPdf">PDF محاضر الشهر</button></div></div>' +
+    '<button class="btn alt" id="monthPdf">PDF الشهر</button></div></div>' +
     '<div class="wrap"><div class="filters"><select id="monthSel">' + opts + '</select>' +
-    '<span class="count">' + arNum(list.length) + ' محضر في ' + monthLabel(sel) + '</span></div>' +
+    '<span class="count">' + arNum(list.length) + ' طلبية في ' + monthLabel(sel) + '</span></div>' +
     '<div class="olist">' + (cards || '<div class="empty"><span class="big">📄</span>مفيش محاضر في ' + monthLabel(sel) + '<br>ابدأ بمحضر جديد</div>') + '</div>' +
-    '<div style="margin-top:18px" class="note">الصور بتتظبط لوحدها لما ترفعها (تصحيح الميل + قص الحواف + تفتيح وتوضيح) وتتخزن مع المحضر، وبتطلع معاه في الطباعة.</div>' +
+    '<div style="margin-top:18px" class="note">صور المحاضر بتتظبط لوحدها لما ترفعها (تصحيح الميل + قص الحواف + تفتيح وتوضيح) وبتتخزن على الجهاز.</div>' +
     '<div class="acts2"><button class="btn ghost sm" id="backupBtn">نسخة احتياطية</button>' +
     '<button class="btn ghost sm" id="restoreBtn">استرجاع من نسخة</button>' +
     '<input type="file" accept="application/json,.json" id="restoreInput" hidden></div></div>';
 
-  $('#newBtn').onclick = async () => { const o = newOrder(); await dbPut(o); window._autoPick = true; location.hash = '#/order/' + o.id; };
+  $('#newBtn').onclick = async () => { const o = newOrder(); await dbPut(o); window._autoPick = true; location.hash = '#/o/' + o.id; };
   $('#monthSel').onchange = e => { window._selMonth = e.target.value; renderHome(); };
   $('#monthPdf').onclick = () => { location.hash = '#/month/' + sel; };
   $('#backupBtn').onclick = async () => {
     const all = await dbAll();
     const blob = new Blob([JSON.stringify({ app: 'mahader', v: 1, at: new Date().toISOString(), orders: all })], { type: 'application/json' });
-    download(blob, 'محاضر-نسخة-' + new Date().toISOString().slice(0, 10) + '.json');
+    download(blob, 'محاضر-نسخة-' + todayISO() + '.json');
     toast('اتنزلت النسخة الاحتياطية');
   };
   $('#restoreBtn').onclick = () => $('#restoreInput').click();
@@ -171,9 +124,9 @@ async function renderHome() {
     try {
       busy(true, 'بيرجّع النسخة…');
       const data = JSON.parse(await f.text());
-      const list2 = Array.isArray(data) ? data : (data.orders || []);
+      const arr = Array.isArray(data) ? data : (data.orders || []);
       let n = 0;
-      for (const o of list2) { if (!o || !o.id) continue; await dbPut(normalize(o)); n++; }
+      for (const o of arr) { if (!o || !o.id) continue; await dbPut(normalize(o)); n++; }
       toast('اترجع ' + arNum(n) + ' محضر');
       renderHome();
     } catch (err) { toast('الملف مش مقروء'); }
@@ -181,14 +134,14 @@ async function renderHome() {
   };
 }
 
-/* ---------- محرر المحضر ---------- */
+/* ---------- شاشة الطلبية ---------- */
 let cur = null, saveTimer = null;
 
-async function renderEditor(id) {
+async function renderOrder(id) {
   const o = await dbGet(id);
   if (!o) { location.hash = '#/'; return; }
   cur = normalize(o);
-  renderEditorBody();
+  renderOrderBody();
 }
 
 function saveNow() {
@@ -200,302 +153,121 @@ function saveNow() {
 function scheduleSave() {
   const flag = $('#saveflag'); if (flag) flag.textContent = 'بيتحفظ…';
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => { saveNow(); }, 500);
+  saveTimer = setTimeout(() => { saveNow(); }, 400);
 }
 
-function renderEditorBody() {
+function renderOrderBody() {
   const o = cur;
-  const itemRows = o.items.map((it, i) => {
-    const seg = '<div class="seg"><button type="button" class="' + (it.decision === 'قبول' ? 'on' : '') + '" data-i="' + i + '" data-dec="قبول">قبول</button>' +
-      '<button type="button" class="' + (it.decision === 'رفض' ? 'on rej' : '') + '" data-i="' + i + '" data-dec="رفض">رفض</button></div>';
-    return '<div class="rowcard">' +
-      '<div class="rh"><span class="rn">' + arNum(i + 1) + '</span>' +
-      '<input data-i="' + i + '" data-c="name" value="' + esc(it.name) + '" placeholder="الصنف / رقم الدفعة">' +
-      '<button type="button" class="del" data-delitem="' + i + '">×</button></div>' +
-      '<div class="mini">' +
-      '<div class="field"><label>الكمية المستلمة</label><input data-i="' + i + '" data-c="qty" value="' + esc(it.qty) + '"></div>' +
-      '<div class="field"><label>تاريخ الصلاحية</label><input data-i="' + i + '" data-c="expiry" value="' + esc(it.expiry) + '" placeholder="2026/12/06"></div>' +
-      '<div class="field"><label>الحرارة</label><input data-i="' + i + '" data-c="heat" value="' + esc(it.heat) + '"></div>' +
-      '<div class="field"><label>القوام</label><input data-i="' + i + '" data-c="texture" value="' + esc(it.texture) + '"></div>' +
-      '<div class="field"><label>التحاسس</label><input data-i="' + i + '" data-c="allergy" value="' + esc(it.allergy) + '"></div>' +
-      '<div class="field"><label>الفحص الظاهرى (البرطمان / كانز)</label><input data-i="' + i + '" data-c="visual" value="' + esc(it.visual) + '"></div>' +
-      '<div class="field"><label>نظافة الكرتون</label><input data-i="' + i + '" data-c="carton" value="' + esc(it.carton) + '"></div>' +
-      '<div class="field"><label>الشوائب وجودة المنتج</label><input data-i="' + i + '" data-c="impurities" value="' + esc(it.impurities) + '"></div>' +
-      '<div class="field"><label>شكل البيل</label><input data-i="' + i + '" data-c="shape" value="' + esc(it.shape) + '"></div>' +
-      '</div>' + seg + '</div>';
-  }).join('');
-
-  const vioRows = o.violations.map((v, i) => {
-    const chks = VIO_CHECKS.map(c =>
-      '<label class="chk' + (v[c.k] ? ' on' : '') + '"><input type="checkbox" data-v="' + i + '" data-k="' + c.k + '"' + (v[c.k] ? ' checked' : '') + '>' + c.t + '</label>').join('');
-    return '<div class="rowcard">' +
-      '<div class="rh"><span class="rn">' + arNum(i + 1) + '</span>' +
-      '<input data-v="' + i + '" data-c="name" value="' + esc(v.name) + '" placeholder="الصنف">' +
-      '<button type="button" class="del" data-delvio="' + i + '">×</button></div>' +
-      '<div class="mini">' +
-      '<div class="field"><label>نوع المخالفة</label><input data-v="' + i + '" data-c="type" value="' + esc(v.type) + '"></div>' +
-      '<div class="field"><label>الكمية المرفوضة</label><input data-v="' + i + '" data-c="qty" value="' + esc(v.qty) + '"></div>' +
-      '</div><div class="checks">' + chks + '</div></div>';
-  }).join('');
-
-  const decOpts = DECISIONS.map(d =>
-    '<label class="' + (o.finalDecision === d.v ? 'on' : '') + '"><input type="radio" name="dec" value="' + d.v + '"' + (o.finalDecision === d.v ? ' checked' : '') + '>' + d.t + '</label>').join('');
-
-  const photoCard = '<div class="card photo-first"><h2>صور المحضر<span class="sp"></span><span class="hint" id="photoCount">' + arNum(o.photos.length) + ' صور</span></h2>' +
-    '<div class="upload" id="uploadBox"><span class="big">📷</span>ارفع صورة المحضر اللي كتبته بإيدك' +
-    '<small>بتتظبط لوحدها: تصحيح الميل، قص الحواف، تفتيح وتوضيح — وتتخزن مع المحضر ومش بتضيع</small>' +
-    '<input type="file" accept="image/*" multiple id="photoInput" hidden></div>' +
-    '<div class="pgrid" id="photoGrid"></div>' +
-    '<div class="hint2">البيانات اللي تحت اختيارية — املاها لو عايز المحضر يطلع مطبوع بالكيبورد كمان.</div></div>';
-
   $('#app').innerHTML =
     '<div class="bar no-print"><button class="ico" id="back">→</button>' +
-    '<div class="ttl">' + (o.reportNo ? 'محضر رقم ' + esc(arNum(o.reportNo)) : 'محضر جديد') + '<span class="sub">' + fmtDateAR(isoDate(o)) + '</span></div>' +
+    '<div class="ttl">' + esc(dateLabel(isoDate(o))) + '<span class="sub">' + arNum(o.photos.length) + ' صور</span></div>' +
     '<span class="saveflag" id="saveflag"></span></div>' +
-    '<div class="wrap">' + photoCard +
-    '<div class="card"><h2>بيانات المحضر</h2><div class="grid">' +
-    '<div class="field"><label>رقم المحضر</label><input data-f="reportNo" value="' + esc(o.reportNo) + '" placeholder="03417/0348"></div>' +
-    '<div class="field"><label>التاريخ</label><input type="date" data-f="date" value="' + esc(o.date) + '"></div>' +
-    '<div class="field"><label>اسم الفرع</label><input data-f="branchName" value="' + esc(o.branchName) + '" placeholder="سوق مصر"></div>' +
-    '<div class="field"><label>كود الفرع</label><input data-f="branchCode" value="' + esc(o.branchCode) + '"></div>' +
-    '<div class="field"><label>وقت الاستلام</label><input type="time" data-f="receiveTime" value="' + esc(o.receiveTime) + '"></div>' +
-    '<div class="field"><label>رقم الطلبية / امر التوريد</label><input data-f="orderNo" value="' + esc(o.orderNo) + '"></div>' +
-    '<div class="field"><label>رقم سيارة النقل / السائق</label><input data-f="truckDriver" value="' + esc(o.truckDriver) + '"></div>' +
-    '</div></div>' +
+    '<div class="wrap">' +
+    '<div class="card"><h2>تاريخ الطلبية</h2>' +
+    '<div class="field"><input type="date" id="dateInput" value="' + esc(isoDate(o)) + '"></div>' +
+    '<div class="hint2">بتقدر تغيّر التاريخ في أي وقت — الترتيب في قايمة الشهر وفي PDF بيمشي على التاريخ ده.</div></div>' +
 
-    '<div class="card"><h2>أولاً: فحص الأصناف المستلمة<span class="sp"></span>' +
-    '<button class="btn soft sm" id="fillGood">تعبئة الفراغات «جيد»</button></h2>' +
-    '<div id="itemsBox">' + itemRows + '</div>' +
-    '<button class="btn ghost block" id="addItem">+ إضافة صنف</button></div>' +
+    '<div class="card photo-first"><h2>صور المحضر<span class="sp"></span><span class="hint" id="photoCount">' + arNum(o.photos.length) + ' صور</span></h2>' +
+    '<div class="upload" id="uploadBox"><span class="big">📷</span>ارفع صور المحضر اللي كتبته بإيدك' +
+    '<small>بتتظبط لوحدها: تصحيح الميل، قص الحواف، تفتيح وتوضيح — وتتخزن مع الطلبية ومش بتضيع</small>' +
+    '<input type="file" accept="image/*" multiple id="photoInput" hidden></div>' +
+    '<div class="pgrid" id="photoGrid"></div></div>' +
 
-    '<div class="card"><h2>ثانياً: المخالفات المرفوضة</h2>' +
-    '<div id="vioBox">' + vioRows + '</div>' +
-    '<button class="btn ghost block" id="addVio">+ إضافة مخالفة</button></div>' +
-
-    '<div class="card"><h2>ثالثاً: القرار النهائي</h2><div class="decopt" id="decBox">' + decOpts + '</div></div>' +
-
-    '<div class="card"><h2>ملاحظات</h2><div class="field"><textarea data-f="notes" placeholder="أي ملاحظات على الطلبية">' + esc(o.notes) + '</textarea></div></div>' +
-
-    '<div class="card"><h2>التوقيعات والاعتماد</h2><div class="grid">' +
-    '<div class="field"><label>مندوب الفرع</label><input data-f="sigBranch" value="' + esc(o.sigBranch) + '"></div>' +
-    '<div class="field"><label>السائق</label><input data-f="sigDriver" value="' + esc(o.sigDriver) + '"></div>' +
-    '<div class="field"><label>مدير المنطقة (اعتماد)</label><input data-f="sigArea" value="' + esc(o.sigArea) + '"></div>' +
-    '</div></div>' +
-
-    '<div class="note">كل اللي بتكتبه بيتحفظ لوحده على الجهاز. الطباعة A4 أفقي مطابقة للورقة، والأرقام بتطلع عربي-هندي.</div>' +
+    '<div class="note">كل صورة بتتظبط وتتحفظ لوحدها. تقدر تفتح الطلبية في أي وقت وتزوّد صور.</div>' +
+    '<div class="acts2"><button class="btn ghost sm" id="delOrder">حذف الطلبية</button></div>' +
     '</div>' +
-
     '<div class="actions no-print"><button class="btn ghost" id="shareBtn">مشاركة</button>' +
-    '<button class="btn" id="printBtn">طباعة / معاينة</button></div>';
+    '<button class="btn" id="printBtn">معاينة / طباعة</button></div>';
 
-  bindEditor();
-  renderPhotos();
-  if (window._autoPick) { window._autoPick = false; const pi = $('#photoInput'); if (pi) setTimeout(() => pi.click(), 250); }
-  const flag = $('#saveflag'); if (flag) flag.textContent = 'اتحفظ ✓';
-}
-
-function bindEditor() {
-  const o = cur;
   $('#back').onclick = () => { saveNow(); location.hash = '#/'; };
-
-  $('#app').addEventListener('input', e => {
-    const t = e.target;
-    if (t.dataset.f) { o[t.dataset.f] = t.value; scheduleSave(); return; }
-    if (t.dataset.i != null && t.dataset.c) { o.items[+t.dataset.i][t.dataset.c] = t.value; scheduleSave(); return; }
-    if (t.dataset.v != null && t.dataset.c) { o.violations[+t.dataset.v][t.dataset.c] = t.value; scheduleSave(); return; }
-  });
-  $('#app').addEventListener('change', e => {
-    const t = e.target;
-    if (t.dataset.v != null && t.dataset.k) {
-      o.violations[+t.dataset.v][t.dataset.k] = t.checked;
-      t.closest('.chk').classList.toggle('on', t.checked);
-      scheduleSave(); return;
-    }
-    if (t.name === 'dec') {
-      o.finalDecision = t.value;
-      $$('#decBox label').forEach(l => l.classList.toggle('on', l.querySelector('input').checked));
-      scheduleSave();
-    }
-  });
-  $('#app').addEventListener('click', async e => {
-    const b = e.target.closest('[data-dec]');
-    if (b) {
-      const i = +b.dataset.i; o.items[i].decision = (o.items[i].decision === b.dataset.dec) ? '' : b.dataset.dec;
-      const seg = b.closest('.seg');
-      seg.querySelectorAll('button').forEach(x => { x.classList.toggle('on', x.dataset.dec === o.items[i].decision); x.classList.toggle('rej', x.dataset.dec === 'رفض' && x.classList.contains('on')); });
-      scheduleSave(); return;
-    }
-    const di = e.target.closest('[data-delitem]');
-    if (di) { o.items.splice(+di.dataset.delitem, 1); if (!o.items.length) o.items.push(emptyItem()); await saveNow(); renderEditorBody(); return; }
-    const dv = e.target.closest('[data-delvio]');
-    if (dv) { o.violations.splice(+dv.dataset.delvio, 1); if (!o.violations.length) o.violations.push(emptyVio()); await saveNow(); renderEditorBody(); return; }
-  });
-
-  $('#addItem').onclick = async () => { o.items.push(emptyItem()); await saveNow(); renderEditorBody(); };
-  $('#addVio').onclick = async () => { o.violations.push(emptyVio()); await saveNow(); renderEditorBody(); };
-  $('#fillGood').onclick = async () => {
-    const keys = ['heat', 'texture', 'allergy', 'visual', 'carton', 'impurities', 'shape'];
-    let n = 0;
-    o.items.forEach(it => keys.forEach(k => { if (!String(it[k] || '').trim()) { it[k] = 'جيد'; n++; } }));
-    await saveNow(); renderEditorBody();
-    toast(n ? 'اتملى ' + arNum(n) + ' خانة بـ «جيد»' : 'كل الخانات مليانة');
+  $('#dateInput').onchange = e => {
+    o.date = e.target.value || o.date;
+    saveNow();
+    const t = $('.ttl');
+    if (t) t.innerHTML = esc(dateLabel(isoDate(o))) + '<span class="sub">' + arNum(o.photos.length) + ' صور</span>';
   };
-  $('#printBtn').onclick = () => { saveNow(); location.hash = '#/print/' + o.id; };
   $('#shareBtn').onclick = () => shareOrder(o);
-  $('#uploadBox').onclick = () => $('#photoInput').click();
+  $('#printBtn').onclick = () => { saveNow(); location.hash = '#/month/' + monthKey(o) + '?one=' + o.id; };
+  $('#delOrder').onclick = async () => {
+    if (!confirm('تحذف الطلبية وصورها نهائي؟')) return;
+    await dbDel(o.id); cur = null; location.hash = '#/';
+  };
   $('#photoInput').onchange = async e => {
     const files = Array.from(e.target.files || []);
-    e.target.value = '';
     if (!files.length) return;
-    busy(true, 'بيظبط الصور…');
     try {
+      busy(true, 'بيظبط الصور…');
       for (const f of files) {
-        try {
-          const dataUrl = await enhancePhoto(f);
-          o.photos.push({ id: uid(), dataUrl, at: new Date().toISOString() });
-        } catch (err) { console.warn('photo failed', err); }
+        const dataUrl = await enhancePhoto(f);
+        if (dataUrl) o.photos.push({ id: uid(), dataUrl, at: new Date().toISOString() });
       }
       await saveNow();
-      renderPhotos();
+      renderOrderBody();
       toast('اتضافت ' + arNum(files.length) + ' صورة واتظبطت');
-    } finally { busy(false); }
+    } catch (err) { console.warn('photo failed', err); toast('في صورة مش اتظبطت'); }
+    finally { busy(false); }
   };
+  $('#uploadBox').onclick = () => $('#photoInput').click();
+  renderPhotos();
+  const flag = $('#saveflag'); if (flag) flag.textContent = 'اتحفظ ✓';
+  if (window._autoPick) { window._autoPick = false; const pi = $('#photoInput'); if (pi) setTimeout(() => pi.click(), 250); }
 }
 
 function renderPhotos() {
-  const g = $('#photoGrid'); if (!g) return;
+  const g = $('#photoGrid'); if (!g || !cur) return;
   const o = cur;
   g.innerHTML = o.photos.map((p, i) =>
-    '<div class="pitem"><img src="' + p.dataUrl + '" alt="صورة ' + arNum(i + 1) + '">' +
+    '<div class="pitem"><img src="' + p.dataUrl + '" alt="صورة ' + arNum(i + 1) + '" data-view="' + i + '">' +
     '<button class="x" data-delphoto="' + i + '">×</button></div>').join('');
   g.querySelectorAll('[data-delphoto]').forEach(b => {
-    b.onclick = async () => { o.photos.splice(+b.dataset.delphoto, 1); await saveNow(); renderPhotos(); };
+    b.onclick = async ev => {
+      ev.stopPropagation();
+      if (!confirm('تحذف الصورة دي؟')) return;
+      o.photos.splice(+b.dataset.delphoto, 1);
+      await saveNow(); renderOrderBody();
+    };
+  });
+  g.querySelectorAll('[data-view]').forEach(img => {
+    img.onclick = () => viewPhoto(o, +img.dataset.view);
   });
   const c = $('#photoCount'); if (c) c.textContent = arNum(o.photos.length) + ' صور';
+  const s = $('.ttl .sub'); if (s) s.textContent = arNum(o.photos.length) + ' صور';
 }
 
-/* ---------- بناء صفحات المحضر للطباعة ---------- */
-const EMPTY_ITEM = emptyItem();
-
-function letterhead(o) {
-  return '<div class="lh">' +
-    '<div class="lh-r"><div class="co-name">أبو السيد</div><div class="co-dept">إدارة والتشغيل</div></div>' +
-    '<div class="lh-l">رقم المحضر: <span class="fill">' + esc(arNum(o.reportNo)) + '</span><br>الأصدار: 01</div>' +
-    '</div>' +
-    '<div class="band">محضر فحص استلام الطلبية</div>' +
-    '<div class="band-grey"></div>';
+function viewPhoto(o, idx) {
+  const m = document.createElement('div');
+  m.className = 'lightbox';
+  m.innerHTML = '<img src="' + o.photos[idx].dataUrl + '" alt="">';
+  m.onclick = () => m.remove();
+  document.body.appendChild(m);
 }
 
-function page1HTML(o) {
-  const items = o.items.slice();
-  const n = Math.max(10, items.length);
-  const rows = [];
-  for (let i = 0; i < n; i++) {
-    const it = items[i] || EMPTY_ITEM;
-    const dec = it.decision === 'قبول'
-      ? '<span class="box on"></span>قبول <span class="box"></span>رفض'
-      : it.decision === 'رفض'
-        ? '<span class="box"></span>قبول <span class="box on"></span>رفض'
-        : '<span class="box"></span>قبول <span class="box"></span>رفض';
-    rows.push('<tr>' +
-      '<td>' + arNum(i + 1) + '</td>' +
-      '<td class="r">' + esc(it.name) + '</td>' +
-      '<td>' + esc(arNum(it.qty)) + '</td>' +
-      '<td>' + esc(arNum(it.expiry)) + '</td>' +
-      '<td>' + esc(it.heat) + '</td>' +
-      '<td>' + esc(it.texture) + '</td>' +
-      '<td>' + esc(it.allergy) + '</td>' +
-      '<td>' + esc(it.visual) + '</td>' +
-      '<td>' + esc(it.carton) + '</td>' +
-      '<td>' + esc(it.impurities) + '</td>' +
-      '<td>' + esc(it.shape) + '</td>' +
-      '<td class="dec-cell">' + dec + '</td></tr>');
-  }
-  return '<div class="sheet">' + letterhead(o) +
-    '<div class="hdr">' +
-    '<div class="hdr-cell"><span class="lbl">اسم الفرع</span><span class="val">' + esc(o.branchName) + '</span></div>' +
-    '<div class="hdr-cell"><span class="lbl">كود الفرع</span><span class="val">' + esc(arNum(o.branchCode)) + '</span></div>' +
-    '<div class="hdr-cell"><span class="lbl">التاريخ</span><span class="val">' + fmtDateAR(isoDate(o)) + '</span></div>' +
-    '<div class="hdr-cell"><span class="lbl">وقت الاستلام</span><span class="val">' + fmtTimeAR(o.receiveTime) + '</span></div>' +
-    '<div class="hdr-cell"><span class="lbl">رقم الطلبية / امر التوريد</span><span class="val">' + esc(arNum(o.orderNo)) + '</span></div>' +
-    '<div class="hdr-cell"><span class="lbl">رقم سيارة النقل / السائق</span><span class="val">' + esc(arNum(o.truckDriver)) + '</span></div>' +
-    '</div>' +
-    '<div class="sec">أولاً: فحص الأصناف المستلمة</div>' +
-    '<table class="t1"><colgroup>' +
-    '<col style="width:4%"><col style="width:17%"><col style="width:8%"><col style="width:9%"><col style="width:5%"><col style="width:5%">' +
-    '<col style="width:5%"><col style="width:13%"><col style="width:7%"><col style="width:9%"><col style="width:6%"><col style="width:12%">' +
-    '</colgroup><thead><tr>' +
-    '<th>م</th><th>الصنف / رقم الدفعة</th><th>الكمية المستلمة</th><th>تاريخ الصلاحية</th><th>الحرارة</th><th>القوام</th><th>التحاسس</th>' +
-    '<th>الفحص الظاهرى (البرطمان / كانز)</th><th>نظافة الكرتون</th><th>الشوائب وجودة المنتج</th><th>شكل البيل</th><th>القرار</th>' +
-    '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' +
-    '<div class="foot">لا يتم اعتماد استلام الطلبية على السيستم قبل الانتهاء من محضر الفحص الخاص بالفرع.</div>' +
-    '</div>';
-}
+/* ---------- صفحات الطباعة: صور بس ---------- */
+const SHEET_W = 1123, SHEET_H = 794;
 
-function page2HTML(o) {
-  const vios = o.violations.slice();
-  const n = Math.max(5, vios.length);
-  const rows = [];
-  for (let i = 0; i < n; i++) {
-    const v = vios[i] || emptyVio();
-    const bx = k => '<span class="box' + (v[k] ? ' on' : '') + '"></span>';
-    rows.push('<tr>' +
-      '<td>' + arNum(i + 1) + '</td>' +
-      '<td class="r">' + esc(v.name) + '</td>' +
-      '<td class="r">' + esc(v.type) + '</td>' +
-      '<td>' + esc(arNum(v.qty)) + '</td>' +
-      '<td>' + bx('photographed') + '</td>' +
-      '<td>' + bx('rejectedSystem') + '</td>' +
-      '<td>' + bx('sentGroup') + '</td>' +
-      '<td>' + bx('returnedTransport') + '</td></tr>');
-  }
-  const opt = (v, t) => '<span class="opt"><span class="box' + (o.finalDecision === v ? ' on' : '') + '"></span>' + t + '</span>';
-  return '<div class="sheet">' + letterhead(o) +
-    '<div class="band-light"></div>' +
-    '<div class="sec">ثانياً: المخالفات المرفوضة</div>' +
-    '<table class="t2"><colgroup><col style="width:5%"><col style="width:26%"><col style="width:24%"><col style="width:13%">' +
-    '<col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:8%"></colgroup><thead><tr>' +
-    '<th>م</th><th>الصنف</th><th>نوع المخالفة</th><th>الكمية المرفوضة</th><th>تم التصوير</th><th>تم الرفض على السيستم</th>' +
-    '<th>تم الإرسال على الجروب</th><th>تم الإرجاع مع النقل</th>' +
-    '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' +
-    '<div class="sec">ثالثاً: القرار النهائي</div>' +
-    '<div class="dec">' + opt('full', 'قبول كامل') + opt('partial', 'قبول جزئي مع رفض المخالفات') + opt('reject', 'رفض كامل للطلبية') + '</div>' +
-    '<div class="sec">ملاحظات</div>' +
-    '<div class="notes">' + esc(o.notes) + '</div>' +
-    '<div class="sec">التوقيعات والاعتماد</div>' +
-    '<div class="sigs">' +
-    '<div class="sig"><div class="sig-t">مندوب الفرع</div><div class="sig-n">' + esc(o.sigBranch) + '</div><div class="sig-l">الاسم / التوقيع</div></div>' +
-    '<div class="sig"><div class="sig-t">السائق</div><div class="sig-n">' + esc(o.sigDriver) + '</div><div class="sig-l">الاسم / التوقيع</div></div>' +
-    '<div class="sig"><div class="sig-t">مدير المنطقة (اعتماد)</div><div class="sig-n">' + esc(o.sigArea) + '</div><div class="sig-l">الاسم / التوقيع</div></div>' +
-    '</div>' +
-    '<div class="foot">لا يتم اعتماد استلام الطلبية على السيستم الا بعد اعتماد المحضر من الادارة العليا وارفاق نسخة PDF على الجروب الخاص بالمخزن.</div>' +
-    '</div>';
-}
-
-function photoSheetsHTML(o) {
-  if (!o.photos.length) return [];
-  const per = 4, out = [];
-  const total = o.photos.length;
-  const pages = Math.ceil(total / per);
+function photoSheetsHTML(o, ctx) {
+  const photos = o.photos || [];
+  if (!photos.length) return [];
+  const per = photos.length === 1 ? 1 : 2;
+  const pages = Math.ceil(photos.length / per);
+  const out = [];
   for (let p = 0; p < pages; p++) {
-    const slice = o.photos.slice(p * per, p * per + per);
+    const slice = photos.slice(p * per, p * per + per);
     const cells = slice.map((ph, i) =>
-      '<div class="ph"><img src="' + ph.dataUrl + '" alt=""><div class="cap">صورة ' + arNum(p * per + i + 1) + '</div></div>').join('');
+      '<div class="ph"><img src="' + ph.dataUrl + '" alt=""><div class="cap">صورة ' + arNum(p * per + i + 1) + ' من ' + arNum(photos.length) + '</div></div>').join('');
     out.push('<div class="sheet">' +
-      '<div class="ph-head"><span>ملحق صور محضر رقم ' + esc(arNum(o.reportNo) || '—') + '</span>' +
+      '<div class="ph-head"><span>' + (ctx ? 'محضر ' + arNum(ctx.idx) + ' من ' + arNum(ctx.total) + ' — ' : '') + esc(dateLabel(isoDate(o))) + '</span>' +
       '<span>' + arNum(p + 1) + ' / ' + arNum(pages) + '</span></div>' +
-      '<div class="ph-grid" style="grid-template-rows:' + (slice.length <= 2 ? '1fr' : '1fr 1fr') + '">' + cells + '</div>' +
-      '<div class="pgno">' + esc(o.branchName || '') + ' — ' + fmtDateAR(isoDate(o)) + '</div>' +
+      '<div class="ph-grid' + (slice.length === 1 ? ' one' : '') + '">' + cells + '</div>' +
+      (ctx ? '<div class="mnum">محضر ' + arNum(ctx.idx) + ' من ' + arNum(ctx.total) + ' · صفحة ' + arNum(ctx.pageFrom + p + 1) + ' من ' + arNum(ctx.pageTotal) + '</div>' : '') +
       '</div>');
   }
   return out;
 }
 
-function orderSheetsHTML(o) { return [page1HTML(o), page2HTML(o)].concat(photoSheetsHTML(o)); }
+function orderSheetsHTML(o, ctx) { return photoSheetsHTML(o, ctx); }
 
 /* ---------- تحويل الصفحات لصور و PDF ---------- */
-const SHEET_W = 1123, SHEET_H = 794;
-
 async function sheetToJpeg(el, scale) {
   scale = scale || 2;
   const css = document.getElementById('print-css').textContent;
@@ -550,13 +322,11 @@ function jpegPdf(pages) {
   return new Blob(chunks, { type: 'application/pdf' });
 }
 
-async function sheetsToJpegs(sheetEls, onProgress) {
+async function sheetsToJpegs(sheetEls) {
   const out = [];
-  for (let i = 0; i < sheetEls.length; i++) {
-    const blob = await sheetToJpeg(sheetEls[i], 2);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    out.push({ bytes, w: Math.round(SHEET_W * 2), h: Math.round(SHEET_H * 2) });
-    if (onProgress) onProgress(i + 1, sheetEls.length);
+  for (const el of sheetEls) {
+    const blob = await sheetToJpeg(el, 2);
+    out.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: Math.round(SHEET_W * 2), h: Math.round(SHEET_H * 2) });
   }
   return out;
 }
@@ -582,7 +352,6 @@ async function shareBlob(blob, name, title) {
   return 'downloaded';
 }
 
-/* حاوية مخفية فيها صفحات جاهزة للتحويل */
 function hiddenSheets(htmlList) {
   const box = document.createElement('div');
   box.style.cssText = 'position:fixed;top:0;left:-20000px;width:1123px;background:#fff;z-index:-1';
@@ -592,7 +361,7 @@ function hiddenSheets(htmlList) {
 }
 
 async function orderPdf(o) {
-  const box = hiddenSheets(orderSheetsHTML(o));
+  const box = hiddenSheets(photoSheetsHTML(o));
   try {
     busy(true, 'بيجهّز الـ PDF…');
     const pages = await sheetsToJpegs(Array.from(box.querySelectorAll('.sheet')));
@@ -601,7 +370,7 @@ async function orderPdf(o) {
 }
 
 async function orderImages(o) {
-  const box = hiddenSheets(orderSheetsHTML(o));
+  const box = hiddenSheets(photoSheetsHTML(o));
   try {
     busy(true, 'بيجهّز الصور…');
     const els = Array.from(box.querySelectorAll('.sheet'));
@@ -611,22 +380,20 @@ async function orderImages(o) {
   } finally { box.remove(); busy(false); }
 }
 
-function safeName(o) {
-  const no = (o.reportNo || '').replace(/[\/\\:*?"<>|]/g, '-') || 'بدون-رقم';
-  return 'محضر-' + no + '-' + isoDate(o);
-}
+function safeName(o) { return 'محضر-' + isoDate(o); }
 
 async function shareOrder(o) {
+  if (!o.photos.length) { toast('مفيش صور في الطلبية دي'); return; }
   const choice = await pickShare();
   if (!choice) return;
   if (choice === 'pdf' || choice === 'save') {
     const blob = await orderPdf(o);
     if (choice === 'save') { download(blob, safeName(o) + '.pdf'); toast('اتنزل الـ PDF'); }
-    else { const r = await shareBlob(blob, safeName(o) + '.pdf', 'محضر استلام طلبية'); if (r === 'downloaded') toast('جهازك مش بيدعم المشاركة — اتنزل الملف'); }
+    else { const r = await shareBlob(blob, safeName(o) + '.pdf', 'محضر استلام'); if (r === 'downloaded') toast('جهازك مش بيدعم المشاركة — اتنزل الملف'); }
   } else {
     const imgs = await orderImages(o);
     for (let i = 0; i < imgs.length; i++) {
-      const r = await shareBlob(imgs[i], safeName(o) + '-صفحة' + (i + 1) + '.jpg', 'محضر استلام طلبية');
+      const r = await shareBlob(imgs[i], safeName(o) + '-صفحة' + (i + 1) + '.jpg', 'محضر استلام');
       if (r === 'downloaded') { toast('اتنزلت الصور'); break; }
     }
   }
@@ -641,31 +408,54 @@ function pickShare() {
       '<button class="btn block" data-c="pdf" style="margin-bottom:8px">مشاركة PDF</button>' +
       '<button class="btn ghost block" data-c="img" style="margin-bottom:8px">مشاركة صور الصفحات</button>' +
       '<button class="btn soft block" data-c="save" style="margin-bottom:8px">تنزيل PDF</button>' +
-      '<button class="btn ghost block" data-c="">إلغاء</button></div>';
-    m.onclick = e => {
-      const b = e.target.closest('[data-c]');
-      if (b) { m.remove(); res(b.dataset.c); }
-      else if (e.target === m) { m.remove(); res(''); }
-    };
+      '<button class="btn ghost block" data-c="x">إلغاء</button></div>';
+    m.onclick = e => { if (e.target === m) { m.remove(); res(null); } };
+    m.querySelectorAll('[data-c]').forEach(b => {
+      b.onclick = () => { const c = b.dataset.c; m.remove(); res(c === 'x' ? null : c); };
+    });
     document.body.appendChild(m);
   });
 }
 
-/* ---------- معاينة الطباعة ---------- */
-async function renderPrint(id) {
-  const o = (await dbGet(id)) ? normalize(await dbGet(id)) : null;
-  if (!o) { location.hash = '#/'; return; }
-  cur = o;
+/* ---------- معاينة الشهر / الطباعة ---------- */
+async function renderMonth(ym, onlyId) {
+  let orders = (await dbAll()).map(normalize);
+  orders = orders.filter(o => monthKey(o) === ym && o.photos.length);
+  if (onlyId) orders = orders.filter(o => o.id === onlyId);
+  orders.sort((a, b) => isoDate(a).localeCompare(isoDate(b)) || (a.createdAt || '').localeCompare(b.createdAt || ''));
+
+  const perOrder = orders.map(o => photoSheetsHTML(o));
+  const totalPages = perOrder.reduce((a, arr) => a + arr.length, 0);
+  const html = [];
+  let pno = 0;
+  perOrder.forEach((sheets, oi) => {
+    const sheetsWithCtx = photoSheetsHTML(orders[oi], { idx: oi + 1, total: orders.length, pageFrom: pno, pageTotal: totalPages });
+    pno += sheetsWithCtx.length;
+    html.push.apply(html, sheetsWithCtx);
+  });
+
   $('#app').innerHTML =
-    '<div class="printbar no-print"><button class="btn ghost sm" id="pback">→ رجوع</button>' +
-    '<span class="sp"></span>' +
-    '<button class="btn ghost sm" id="pshare">مشاركة</button>' +
-    '<button class="btn sm" id="pprint">طباعة / حفظ PDF</button></div>' +
-    '<div class="sheetwrap" id="printRoot">' + orderSheetsHTML(o).join('') + '</div>' +
-    '<div class="wrap no-print"><div class="note">دي معاينة الورقة زي ما هتطلع في الطباعة بالظبط (A4 أفقي). صفحة أولى: بيانات الطلبية وفحص الأصناف، صفحة تانية: المخالفات والقرار والتوقيعات، وبعدها ملحق الصور.</div></div>';
-  $('#pback').onclick = () => { location.hash = '#/order/' + o.id; };
-  $('#pprint').onclick = () => window.print();
-  $('#pshare').onclick = () => shareOrder(o);
+    '<div class="printbar no-print"><button class="btn ghost sm" id="mback">→ رجوع</button>' +
+    '<span style="font-weight:700">' + (onlyId ? 'المحضر' : monthLabel(ym) + ' — ' + arNum(orders.length) + ' طلبية') + '</span><span class="sp"></span>' +
+    '<button class="btn ghost sm" id="mimg">مشاركة PDF</button>' +
+    '<button class="btn ghost sm" id="msave">تنزيل PDF</button>' +
+    '<button class="btn sm" id="mprint">طباعة</button></div>' +
+    (html.length ? '<div class="sheetwrap" id="printRoot">' + html.join('') + '</div>'
+      : '<div class="wrap"><div class="empty"><span class="big">📄</span>مفيش صور في ' + monthLabel(ym) + '</div></div>');
+
+  $('#mback').onclick = () => { location.hash = onlyId ? '#/o/' + onlyId : '#/'; };
+  $('#mprint').onclick = () => window.print();
+  const build = async () => {
+    const box = hiddenSheets(html);
+    try {
+      busy(true, 'بيجهّز الـ PDF…');
+      const pages = await sheetsToJpegs(Array.from(box.querySelectorAll('.sheet')));
+      return jpegPdf(pages);
+    } finally { box.remove(); busy(false); }
+  };
+  const fname = (onlyId ? 'محضر-' + isoDate(orders[0] || {}) : 'محاضر-' + ym) + '.pdf';
+  $('#msave').onclick = async () => { const b = await build(); download(b, fname); toast('اتنزل الـ PDF'); };
+  $('#mimg').onclick = async () => { const b = await build(); const r = await shareBlob(b, fname, 'محاضر استلام'); if (r === 'downloaded') toast('جهازك مش بيدعم المشاركة — اتنزل الملف'); };
   fitSheets();
 }
 
@@ -676,51 +466,6 @@ function fitSheets() {
   $$('.sheet', wrap).forEach(s => { s.style.zoom = z; });
 }
 window.addEventListener('resize', () => { if ($('#printRoot')) fitSheets(); });
-
-/* ---------- محاضر الشهر ---------- */
-async function renderMonth(ym) {
-  orders = (await dbAll()).map(normalize);
-  const list = orders.filter(o => monthKey(o) === ym)
-    .sort((a, b) => (isoDate(a) + '|' + (a.reportNo || '')).localeCompare(isoDate(b) + '|' + (b.reportNo || '')));
-  const html = [];
-  const perOrder = list.map(o => orderSheetsHTML(o));
-  const totalPages = perOrder.reduce((a, arr) => a + arr.length, 0);
-  let pno = 0;
-  perOrder.forEach((sheets, oi) => {
-    sheets.forEach(sh => {
-      pno++;
-      html.push(sh.replace(/<\/div>$/, '<div class="mnum">محضر ' + arNum(oi + 1) + ' من ' + arNum(list.length) +
-        ' · صفحة ' + arNum(pno) + ' من ' + arNum(totalPages) + '</div></div>'));
-    });
-  });
-  $('#app').innerHTML =
-    '<div class="printbar no-print"><button class="btn ghost sm" id="mback">→ رجوع</button>' +
-    '<span style="font-weight:700">' + monthLabel(ym) + ' — ' + arNum(list.length) + ' محضر</span><span class="sp"></span>' +
-    '<button class="btn ghost sm" id="mimg">مشاركة PDF</button>' +
-    '<button class="btn ghost sm" id="msave">تنزيل PDF</button>' +
-    '<button class="btn sm" id="mprint">طباعة</button></div>' +
-    (list.length ? '<div class="sheetwrap" id="printRoot">' + html.join('') + '</div>'
-      : '<div class="wrap"><div class="empty"><span class="big">📄</span>مفيش محاضر في ' + monthLabel(ym) + '</div></div>');
-  $('#mback').onclick = () => { location.hash = '#/'; };
-  $('#mprint').onclick = () => window.print();
-  const build = async () => {
-    const box = hiddenSheets(html);
-    try {
-      busy(true, 'بيجهّز PDF الشهر…');
-      const els = Array.from(box.querySelectorAll('.sheet'));
-      const pages = [];
-      for (let i = 0; i < els.length; i++) {
-        const blob = await sheetToJpeg(els[i], 1.7);
-        pages.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: Math.round(SHEET_W * 1.7), h: Math.round(SHEET_H * 1.7) });
-      }
-      return jpegPdf(pages);
-    } finally { box.remove(); busy(false); }
-  };
-  const fname = 'محاضر-استلام-' + ym + '.pdf';
-  $('#msave').onclick = async () => { const b = await build(); download(b, fname); toast('اتنزل PDF الشهر'); };
-  $('#mimg').onclick = async () => { const b = await build(); const r = await shareBlob(b, fname, 'محاضر الشهر'); if (r === 'downloaded') toast('جهازك مش بيدعم المشاركة — اتنزل الملف'); };
-  fitSheets();
-}
 
 /* ---------- تحسين الصور تلقائي ---------- */
 function loadBitmap(file) {
@@ -741,7 +486,6 @@ async function enhancePhoto(file) {
   try {
     const bw = bmp.width || bmp.naturalWidth, bh = bmp.height || bmp.naturalHeight;
 
-    /* 1) نسخة صغيرة للتحليل */
     const A = 380;
     const sc = Math.min(1, A / Math.max(bw, bh));
     const aw = Math.max(24, Math.round(bw * sc)), ah = Math.max(24, Math.round(bh * sc));
@@ -758,7 +502,6 @@ async function enhancePhoto(file) {
     const mean = sum / gray.length;
     const thr = Math.max(70, Math.min(170, mean * 0.72));
 
-    /* 2) الميل: بحث واسع لأن الصورة ممكن تكون مصورة بالعرض */
     const score = ang => {
       const ca = Math.cos(ang * Math.PI / 180), sa = Math.sin(ang * Math.PI / 180);
       const rows = new Int32Array(ah + Math.ceil(aw * 1.2) + 6);
@@ -780,7 +523,6 @@ async function enhancePhoto(file) {
     for (let a = best - 6; a <= best + 6; a += 1.5) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
     for (let a = best - 1.5; a <= best + 1.5; a += 0.35) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
 
-    /* 3) دوران الصورة الكاملة */
     const rad = best * Math.PI / 180;
     const nw = Math.round(Math.abs(bw * Math.cos(rad)) + Math.abs(bh * Math.sin(rad)));
     const nh = Math.round(Math.abs(bh * Math.cos(rad)) + Math.abs(bw * Math.sin(rad)));
@@ -790,7 +532,6 @@ async function enhancePhoto(file) {
     rctx.translate(nw / 2, nh / 2); rctx.rotate(-rad);
     rctx.drawImage(bmp, -bw / 2, -bh / 2);
 
-    /* 4) قص منطقة الورق (أفتح جزء في الصورة) */
     const S = 300, csc = Math.min(1, S / Math.max(nw, nh));
     const sw = Math.max(20, Math.round(nw * csc)), sh = Math.max(20, Math.round(nh * csc));
     const small = document.createElement('canvas'); small.width = sw; small.height = sh;
@@ -816,7 +557,6 @@ async function enhancePhoto(file) {
     const srcX = Math.max(0, bx0 / csc), srcY = Math.max(0, by0 / csc);
     const srcW = Math.min(nw - srcX, Math.max(16, (bx1 - bx0) / csc)), srcH = Math.min(nh - srcY, Math.max(16, (by1 - by0) / csc));
 
-    /* 5) مستند أبيض: تصحيح إضاءة + تباين */
     const OUT = 1600;
     const osc = Math.min(1, OUT / Math.max(srcW, srcH));
     const fw = Math.max(24, Math.round(srcW * osc)), fh = Math.max(24, Math.round(srcH * osc));
@@ -863,7 +603,6 @@ async function enhancePhoto(file) {
     }
     octx.putImageData(id, 0, 0);
 
-    /* 6) التأكد إن الورقة مش مقلوبة ١٨٠° — الترويسة والجداول الداكنة في الأعلى */
     const gstat = cv => {
       const sw0 = 240, sc0 = Math.min(1, sw0 / Math.max(cv.width, cv.height));
       const w0 = Math.max(20, Math.round(cv.width * sc0)), h0 = Math.max(20, Math.round(cv.height * sc0));
@@ -914,19 +653,20 @@ function plainPhoto(file) {
 }
 
 /* ---------- تشغيل ---------- */
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  const h = (location.hash || '').replace(/^#/, '');
+  const q = h.split('?')[1] || '';
+  const one = new URLSearchParams(q).get('one');
+  const parts = h.split('?')[0].split('/').filter(Boolean);
+  window.scrollTo(0, 0);
+  if (parts[0] === 'o' && parts[1]) return renderOrder(parts[1]);
+  if (parts[0] === 'month' && parts[1]) return renderMonth(parts[1], one);
+  return renderHome();
+});
 window.addEventListener('beforeunload', () => { if (cur) { try { dbPut(cur); } catch (e) { } } });
-async function seedDemo() {
-  try {
-    const r = await fetch('demo.json');
-    const list = await r.json();
-    for (const o of list) { if (!(await dbGet(o.id))) await dbPut(o); }
-  } catch (e) { console.warn('demo seed failed', e); }
-}
 
 document.addEventListener('DOMContentLoaded', async () => {
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { }
-  if (/[?&]demo=1/.test(location.search)) await seedDemo();
   route();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => { });
