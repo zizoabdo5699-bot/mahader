@@ -262,8 +262,8 @@ function renderOrderBody() {
     try {
       busy(true, 'بيظبط الصور…');
       for (const f of files) {
-        const dataUrl = await enhancePhoto(f);
-        if (dataUrl) o.photos.push({ id: uid(), dataUrl, orig: await origDataUrl(f), at: new Date().toISOString() });
+        const made = await enhancePhoto(f);
+        if (made && made.url) o.photos.push({ id: uid(), dataUrl: made.url, orig: await origDataUrl(f), at: new Date().toISOString(), w: made.w, h: made.h });
       }
       try { await saveNow(); }
       catch (e) {
@@ -489,14 +489,17 @@ const SHEET_W = 1123, SHEET_H = 794;
 function photoSheetsHTML(o, ctx) {
   const photos = o.photos || [];
   if (!photos.length) return [];
-  const per = photos.length === 1 ? 1 : 2;
+  const per = 1;
   const pages = Math.ceil(photos.length / per);
   const out = [];
   for (let p = 0; p < pages; p++) {
     const slice = photos.slice(p * per, p * per + per);
     const cells = slice.map((ph, i) =>
       '<div class="ph"><img src="' + ph.dataUrl + '" alt=""><div class="cap">صورة ' + arNum(p * per + i + 1) + ' من ' + arNum(photos.length) + '</div></div>').join('');
-    out.push('<div class="sheet">' +
+    const ph0 = slice[0] || {};
+    const portrait = !!(ph0.w && ph0.h && ph0.h > ph0.w * 1.04);
+    const mmw = portrait ? 210 : 297, mmh = portrait ? 297 : 210;
+    out.push('<div class="sheet' + (portrait ? ' portrait' : '') + '" data-mmw="' + mmw + '" data-mmh="' + mmh + '">' +
       '<div class="ph-head"><span>' + (ctx ? 'محضر ' + arNum(ctx.idx) + ' من ' + arNum(ctx.total) + ' — ' : '') + esc(dateLabel(isoDate(o))) + '</span>' +
       '<span>' + arNum(p + 1) + ' / ' + arNum(pages) + '</span></div>' +
       '<div class="ph-grid' + (slice.length === 1 ? ' one' : '') + '">' + cells + '</div>' +
@@ -511,23 +514,26 @@ function orderSheetsHTML(o, ctx) { return photoSheetsHTML(o, ctx); }
 /* ---------- تحويل الصفحات لصور و PDF ---------- */
 async function sheetToJpeg(el, scale) {
   scale = scale || 2;
+  const mmw = +(el.dataset.mmw || 297), mmh = +(el.dataset.mmh || 210);
+  const wpx = Math.round(mmw / 25.4 * 96), hpx = Math.round(mmh / 25.4 * 96);
   const css = document.getElementById('print-css').textContent;
   const clone = el.cloneNode(true);
-  clone.style.cssText = 'width:297mm;height:210mm;margin:0;box-shadow:none;zoom:1;';
+  clone.style.cssText = 'width:' + mmw + 'mm;height:' + mmh + 'mm;margin:0;box-shadow:none;zoom:1;';
   const inner = clone.outerHTML.replace(/<(img|input|br|hr|col|source|meta|link)(?=[\s\/>])((?:[^>"']|"[^"]*"|'[^']*')*?)\/?>/gi, '<$1$2/>');
-  const html = '<div xmlns="http://www.w3.org/1999/xhtml" dir="rtl" style="width:297mm;height:210mm;background:#fff;margin:0">' +
+  const html = '<div xmlns="http://www.w3.org/1999/xhtml" dir="rtl" style="width:' + mmw + 'mm;height:' + mmh + 'mm;background:#fff;margin:0">' +
     '<style>' + css + '</style>' + inner + '</div>';
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + SHEET_W + '" height="' + SHEET_H + '">' +
-    '<foreignObject x="0" y="0" width="' + SHEET_W + '" height="' + SHEET_H + '">' + html + '</foreignObject></svg>';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + wpx + '" height="' + hpx + '">' +
+    '<foreignObject x="0" y="0" width="' + wpx + '" height="' + hpx + '">' + html + '</foreignObject></svg>';
   const img = new Image();
   img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   await img.decode();
   const cv = document.createElement('canvas');
-  cv.width = Math.round(SHEET_W * scale); cv.height = Math.round(SHEET_H * scale);
+  cv.width = Math.round(wpx * scale); cv.height = Math.round(hpx * scale);
   const ctx = cv.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.drawImage(img, 0, 0, cv.width, cv.height);
-  return await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92));
+  const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92));
+  return { blob: blob, w: cv.width, h: cv.height, mmw: mmw, mmh: mmh };
 }
 
 function jpegPdf(pages) {
@@ -542,8 +548,8 @@ function jpegPdf(pages) {
   startObj(1); putStr('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
   const kids = pages.map((_, i) => (3 + i * 3) + ' 0 R').join(' ');
   startObj(2); putStr('<< /Type /Pages /Kids [' + kids + '] /Count ' + n + ' >>\nendobj\n');
-  const PW = 841.89, PH = 595.28;
   pages.forEach((p, i) => {
+    const PW = +(((p.mmw || 297) * 72 / 25.4).toFixed(2)), PH = +(((p.mmh || 210) * 72 / 25.4).toFixed(2));
     const pageNum = 3 + i * 3, contNum = pageNum + 1, imgNum = pageNum + 2;
     startObj(pageNum);
     putStr('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + PW + ' ' + PH + '] /Resources << /XObject << /Im0 ' + imgNum + ' 0 R >> >> /Contents ' + contNum + ' 0 R >>\nendobj\n');
@@ -566,8 +572,8 @@ function jpegPdf(pages) {
 async function sheetsToJpegs(sheetEls) {
   const out = [];
   for (const el of sheetEls) {
-    const blob = await sheetToJpeg(el, 2);
-    out.push({ bytes: new Uint8Array(await blob.arrayBuffer()), w: Math.round(SHEET_W * 2), h: Math.round(SHEET_H * 2) });
+    const r = await sheetToJpeg(el, 2);
+    out.push({ bytes: new Uint8Array(await r.blob.arrayBuffer()), w: r.w, h: r.h, mmw: r.mmw, mmh: r.mmh });
   }
   return out;
 }
@@ -602,6 +608,8 @@ function hiddenSheets(htmlList) {
 }
 
 async function orderPdf(o) {
+  busy(true, 'بيجهّز الصور…');
+  await ensureFixed(o);
   const box = hiddenSheets(photoSheetsHTML(o));
   try {
     busy(true, 'بيجهّز الـ PDF…');
@@ -611,12 +619,14 @@ async function orderPdf(o) {
 }
 
 async function orderImages(o) {
+  busy(true, 'بيجهّز الصور…');
+  await ensureFixed(o);
   const box = hiddenSheets(photoSheetsHTML(o));
   try {
     busy(true, 'بيجهّز الصور…');
     const els = Array.from(box.querySelectorAll('.sheet'));
     const out = [];
-    for (const el of els) out.push(await sheetToJpeg(el, 2));
+    for (const el of els) out.push((await sheetToJpeg(el, 2)).blob);
     return out;
   } finally { box.remove(); busy(false); }
 }
@@ -665,6 +675,8 @@ async function renderMonth(ym, onlyId) {
   if (onlyId) orders = orders.filter(o => o.id === onlyId);
   orders.sort((a, b) => isoDate(a).localeCompare(isoDate(b)) || (a.createdAt || '').localeCompare(b.createdAt || ''));
 
+  busy(true, 'بيجهّز الصور…');
+  for (const o of orders) await ensureFixed(o);
   const perOrder = orders.map(o => photoSheetsHTML(o));
   const totalPages = perOrder.reduce((a, arr) => a + arr.length, 0);
   const html = [];
@@ -732,231 +744,481 @@ function origDataUrl(file) {
   });
 }
 
+/* ---------- معالجة صور المحاضر: تصحيح الاتجاه + إزالة الظل + تحسين ---------- */
+function grayOf(cv, maxW) {
+  const sc = Math.min(1, maxW / Math.max(cv.width, cv.height));
+  const w = Math.max(16, Math.round(cv.width * sc)), h = Math.max(16, Math.round(cv.height * sc));
+  const t = document.createElement('canvas'); t.width = w; t.height = h;
+  const tx = t.getContext('2d', { willReadFrequently: true });
+  tx.fillStyle = '#fff'; tx.fillRect(0, 0, w, h);
+  tx.drawImage(cv, 0, 0, w, h);
+  const d = tx.getImageData(0, 0, w, h).data;
+  const g = new Uint8Array(w * h);
+  for (let i = 0, p = 0; p < g.length; i += 4, p++) g[p] = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
+  return { g: g, w: w, h: h };
+}
+
+/* اتجاه سطور النص: >1 معناها السطور أفقية (الصورة قايمة) ، <1 معناها الصورة على جنبها */
+function lineAxis(g, w, h) {
+  let m = 0;
+  for (let p = 0; p < g.length; p++) m += g[p];
+  m /= g.length;
+  const pr = new Float64Array(h), pc = new Float64Array(w);
+  for (let y = 0; y < h; y++) { let s = 0, o = y * w; for (let x = 0; x < w; x++) { const v = g[o + x] - m; if (v < 0) s -= v; } pr[y] = s; }
+  for (let x = 0; x < w; x++) { let s = 0; for (let y = 0; y < h; y++) { const v = g[y * w + x] - m; if (v < 0) s -= v; } pc[x] = s; }
+  let tr = 0, tc = 0, ar = 0, ac = 0;
+  for (let y = 0; y < h; y++) tr += pr[y];
+  for (let x = 0; x < w; x++) tc += pc[x];
+  if (tr <= 0 || tc <= 0) return 1;
+  for (let y = 1; y < h; y++) ar += Math.abs(pr[y] - pr[y - 1]);
+  for (let x = 1; x < w; x++) ac += Math.abs(pc[x] - pc[x - 1]);
+  return (ar / tr) / ((ac / tc) + 1e-9);
+}
+
+/* أطول شريط غامق أفقي: مكانه بيقول إذا الصورة مقلوبة ١٨٠ */
+function bandPos(g, w, h) {
+  let best = -1, bi = -1;
+  for (let y = 0; y < h; y++) {
+    let c = 0, o = y * w;
+    for (let x = 0; x < w; x++) if (g[o + x] < 110) c++;
+    const f = c / w;
+    if (f > best) { best = f; bi = y; }
+  }
+  return { y: h ? (bi < 0 ? 0.5 : bi / h) : 0.5, w: best < 0 ? 0 : best };
+}
+
+function rotateCanvas(cv, deg) {
+  const d = ((deg % 360) + 360) % 360;
+  if (!d) return cv;
+  const q = d === 90 || d === 270;
+  const t = document.createElement('canvas');
+  t.width = q ? cv.height : cv.width; t.height = q ? cv.width : cv.height;
+  const tx = t.getContext('2d');
+  tx.fillStyle = '#fff'; tx.fillRect(0, 0, t.width, t.height);
+  tx.translate(t.width / 2, t.height / 2);
+  tx.rotate(d * Math.PI / 180);
+  tx.drawImage(cv, -cv.width / 2, -cv.height / 2);
+  return t;
+}
+
+/* تعديل الميل البسيط (±١٢°) */
+function deskewCanvas(cv) {
+  const s = grayOf(cv, 380);
+  const thr = Math.max(70, Math.min(170, (function () { let t = 0; for (let i = 0; i < s.g.length; i++) t += s.g[i]; return (t / s.g.length) * 0.72; })()));
+  const score = ang => {
+    const ca = Math.cos(ang * Math.PI / 180), sa = Math.sin(ang * Math.PI / 180);
+    const rows = new Int32Array(s.h + Math.ceil(s.w * 0.5) + 8);
+    const off = Math.ceil(s.w * 0.25) + 4;
+    for (let y = 0; y < s.h; y++) {
+      const ro = y * s.w;
+      for (let x = 0; x < s.w; x++) {
+        if (s.g[ro + x] < thr) {
+          const yr = Math.round(y * ca - x * sa) + off;
+          if (yr >= 0 && yr < rows.length) rows[yr]++;
+        }
+      }
+    }
+    let v = 0; for (let i = 0; i < rows.length; i++) v += rows[i] * rows[i];
+    return v * (1 - Math.abs(ang) / 400);
+  };
+  let best = 0, bs = -1;
+  for (let a = -20; a <= 20; a += 5) { const v = score(a); if (v > bs) { bs = v; best = a; } }
+  for (let a = best - 5; a <= best + 5; a += 1) { const v = score(a); if (v > bs) { bs = v; best = a; } }
+  for (let a = best - 1; a <= best + 1; a += 0.25) { const v = score(a); if (v > bs) { bs = v; best = a; } }
+  if (Math.abs(best) < 0.25) return cv;
+  const rad = best * Math.PI / 180;
+  const nw = Math.round(Math.abs(cv.width * Math.cos(rad)) + Math.abs(cv.height * Math.sin(rad)));
+  const nh = Math.round(Math.abs(cv.height * Math.cos(rad)) + Math.abs(cv.width * Math.sin(rad)));
+  const t = document.createElement('canvas'); t.width = nw; t.height = nh;
+  const tx = t.getContext('2d');
+  tx.fillStyle = '#fff'; tx.fillRect(0, 0, nw, nh);
+  tx.translate(nw / 2, nh / 2); tx.rotate(-rad);
+  tx.drawImage(cv, -cv.width / 2, -cv.height / 2);
+  return t;
+}
+
+/* إزالة الظل: نسبة الانعكاس (البكسل ÷ إضاءة الورقة) على مقياسين + منحنى ثابت */
+function medF(src, w, h, r) {
+  const out = new Float32Array(w * h);
+  const k = (2 * r + 1) * (2 * r + 1);
+  const buf = new Float32Array(k);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let n = 0;
+      for (let dy = -r; dy <= r; dy++) {
+        const yy = y + dy < 0 ? 0 : (y + dy >= h ? h - 1 : y + dy);
+        for (let dx = -r; dx <= r; dx++) {
+          const xx = x + dx < 0 ? 0 : (x + dx >= w ? w - 1 : x + dx);
+          buf[n++] = src[yy * w + xx];
+        }
+      }
+      const arr = buf.subarray(0, n);
+      arr.sort();
+      out[y * w + x] = arr[n >> 1];
+    }
+  }
+  return out;
+}
+
+function blockDown(a, w, h, k) {
+  const dw = Math.max(8, Math.round(w / k)), dh = Math.max(8, Math.round(h / k));
+  const out = new Float32Array(dw * dh);
+  for (let y = 0; y < dh; y++) {
+    const y0 = Math.floor(y * h / dh), y1 = Math.max(y0 + 1, Math.floor((y + 1) * h / dh));
+    for (let x = 0; x < dw; x++) {
+      const x0 = Math.floor(x * w / dw), x1 = Math.max(x0 + 1, Math.floor((x + 1) * w / dw));
+      let t = 0, n = 0;
+      for (let yy = y0; yy < y1 && yy < h; yy++) for (let xx = x0; xx < x1 && xx < w; xx++) { t += a[yy * w + xx]; n++; }
+      out[y * dw + x] = n ? t / n : 255;
+    }
+  }
+  return { d: out, w: dw, h: dh };
+}
+
+function bilinearUp(d, dw, dh, w, h, out) {
+  const res = out || new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const fy = (y * (dh - 1)) / Math.max(1, h - 1);
+    const y0 = Math.floor(fy), y1 = Math.min(dh - 1, y0 + 1), wy = fy - y0;
+    for (let x = 0; x < w; x++) {
+      const fx = (x * (dw - 1)) / Math.max(1, w - 1);
+      const x0 = Math.floor(fx), x1 = Math.min(dw - 1, x0 + 1), wx = fx - x0;
+      const a0 = d[y0 * dw + x0], a1 = d[y0 * dw + x1], b0 = d[y1 * dw + x0], b1 = d[y1 * dw + x1];
+      res[y * w + x] = (a0 * (1 - wx) + a1 * wx) * (1 - wy) + (b0 * (1 - wx) + b1 * wx) * wy;
+    }
+  }
+  return res;
+}
+
+function flattenCanvas(cv) {
+  const MAXD = 1900;
+  let src = cv;
+  if (Math.max(cv.width, cv.height) > MAXD) {
+    const k = MAXD / Math.max(cv.width, cv.height);
+    const t = document.createElement('canvas'); t.width = Math.round(cv.width * k); t.height = Math.round(cv.height * k);
+    t.getContext('2d').drawImage(cv, 0, 0, t.width, t.height); src = t;
+  }
+  const w = src.width, h = src.height, N = w * h;
+  const ctx = src.getContext('2d', { willReadFrequently: true });
+  const id = ctx.getImageData(0, 0, w, h), px = id.data;
+  let wr = 0, wg = 0, wb = 0, wn = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    const l = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114;
+    if (l > 185) { wr += px[i]; wg += px[i + 1]; wb += px[i + 2]; wn++; }
+  }
+  let kr = 1, kg = 1, kb = 1;
+  if (wn > 60) {
+    const mr = wr / wn, mg = wg / wn, mb = wb / wn, mid = (mr + mg + mb) / 3;
+    const cl = v => Math.min(1.5, Math.max(0.66, v));
+    kr = cl(mid / Math.max(1, mr)); kg = cl(mid / Math.max(1, mg)); kb = cl(mid / Math.max(1, mb));
+  }
+  const g1 = new Float32Array(N);
+  for (let i = 0, p = 0; p < N; i += 4, p++) {
+    const v = px[i] * kr * 0.299 + px[i + 1] * kg * 0.587 + px[i + 2] * kb * 0.114;
+    g1[p] = v < 0 ? 0 : v > 255 ? 255 : v;
+  }
+  /* إضاءة الورقة: نافذة صغيرة (تتبع الظل) ثم نافذة كبيرة على نسبة الانعكاس */
+  const s1 = blockDown(g1, w, h, 12);
+  const b1 = bilinearUp(medF(s1.d, s1.w, s1.h, 1), s1.w, s1.h, w, h);
+  const r1 = new Float32Array(N);
+  for (let p = 0; p < N; p++) { const b = b1[p] < 16 ? 16 : b1[p]; r1[p] = g1[p] / b; }
+  const s2 = blockDown(r1, w, h, 8);
+  const b2 = bilinearUp(medF(s2.d, s2.w, s2.h, 4), s2.w, s2.h, w, h);
+  const LO = 0.10, HI = 1.0, GAMMA = 1.0, WHITE = 240;
+  const grey = new Float32Array(N);
+  for (let p = 0; p < N; p++) {
+    const c = b2[p] < 0.3 ? 0.3 : b2[p];
+    let v = (r1[p] / c - LO) / (HI - LO);
+    v = v < 0 ? 0 : v > 1 ? 1 : v;
+    grey[p] = Math.pow(v, GAMMA) * WHITE;
+  }
+  const sharp = new Float32Array(N);
+  const AMT = 0.35;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy; if (yy < 0 || yy >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx; if (xx < 0 || xx >= w) continue;
+          s += grey[yy * w + xx]; n++;
+        }
+      }
+      const v = grey[p] + AMT * (grey[p] - s / n);
+      sharp[p] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+  }
+  for (let p = 0, i = 0; p < N; p++, i += 4) {
+    const g = Math.round(sharp[p]);
+    px[i] = px[i + 1] = px[i + 2] = g; px[i + 3] = 255;
+  }
+  ctx.putImageData(id, 0, 0);
+  return src;
+}
+
+/* يقص عند خط ظل حد الورقة (الترابيزة/ورق تاني) من فوق ومن تحت */
+function stripDarkEdges(cv) {
+  const s = grayOf(cv, 600);
+  const w = s.w, h = s.h, g = s.g;
+  const rw = new Float64Array(h), rm = new Float64Array(h);
+  const rk = new Float64Array(h);
+  for (let y = 0; y < h; y++) { let c = 0, t = 0, k = 0, o = y * w; for (let x = 0; x < w; x++) { const v = g[o + x]; t += v; if (v > 205) c++; if (v < 160) k++; } rw[y] = c / w; rm[y] = t / w; rk[y] = k / w; }
+  const med = a => { const b = Array.from(a).sort((p, q) => p - q); return b[b.length >> 1]; };
+  const paper = med(rm), T = 0.65, MT = paper * 0.92;
+  let y0 = 0, y1 = h - 1;
+  for (let y = Math.round(h * 0.80); y < h; y++) if (rw[y] < T && rm[y] < MT && rk[y] < 0.30) { y1 = y; break; }
+  if (y1 - y0 < h * 0.55) return cv;
+  if (y0 === 0 && y1 === h - 1) return cv;
+  const sy = cv.height / h;
+  const cy = Math.round(y0 * sy), nh = Math.min(cv.height - cy, Math.round((y1 - y0 + 1) * sy));
+  if (nh < 60) return cv;
+  const t = document.createElement('canvas'); t.width = cv.width; t.height = nh;
+  const tx = t.getContext('2d');
+  tx.fillStyle = '#fff'; tx.fillRect(0, 0, cv.width, nh);
+  tx.drawImage(cv, 0, cy, cv.width, nh, 0, 0, cv.width, nh);
+  return t;
+}
+
+/* قص على كتلة المحضر: كثافة الحواف بتميز الورقة المكتوبة عن الفراغ والترابيزة */
+function trimCanvas(cv) {
+  const s = grayOf(cv, 800);
+  const w = s.w, h = s.h, g = s.g;
+  const ir = new Float64Array(h), ic = new Float64Array(w);
+  const er = new Float64Array(h), ec = new Float64Array(w);
+  for (let y = 0; y < h; y++) { let c = 0, e = 0, o = y * w; for (let x = 0; x < w; x++) { if (g[o + x] < 120) c++; if (x && Math.abs(g[o + x] - g[o + x - 1]) > 22) e++; } ir[y] = c / w; er[y] = e / w; }
+  for (let x = 0; x < w; x++) { let c = 0, e = 0; for (let y = 0; y < h; y++) { if (g[y * w + x] < 120) c++; if (y && Math.abs(g[y * w + x] - g[(y - 1) * w + x]) > 22) e++; } ic[x] = c / h; ec[x] = e / h; }
+  function span(ink, edg, len) {
+    const T1 = 0.002, T2 = 0.004, G = Math.max(4, Math.round(len * 0.05));
+    let best = null, i = 0;
+    const on = k => ink[k] > T1 || edg[k] > T2;
+    while (i < len) {
+      if (!on(i)) { i++; continue; }
+      let j = i, last = i, gap = 0;
+      while (j < len) { if (on(j)) { last = j; gap = 0; } else { gap++; if (gap > G) break; } j++; }
+      if (!best || (last - i) > (best[1] - best[0])) best = [i, last];
+      i = j + 1;
+    }
+    return best;
+  }
+  const ys = span(ir, er, h), xs = span(ic, ec, w);
+  if (!ys || !xs) return cv;
+  let [y0, y1] = ys, [x0, x1] = xs;
+  if (y1 - y0 < h * 0.35 || x1 - x0 < w * 0.35) return cv;
+  // شيل أي حافة فاضية خالص (ترابيزة/ورق تاني من غير كتابة) — بحد أقصى ١٠٪ من كل ناحية
+  const capY = Math.round(h * 0.10), capX = Math.round(w * 0.10);
+  let k = 0; while (k < capY && y0 < y1 && ir[y0] < 0.01) { y0++; k++; }
+  k = 0; while (k < capY && y1 > y0 && ir[y1] < 0.01) { y1--; k++; }
+  k = 0; while (k < capX && x0 < x1 && ic[x0] < 0.01) { x0++; k++; }
+  k = 0; while (k < capX && x1 > x0 && ic[x1] < 0.01) { x1--; k++; }
+  const padY = Math.max(3, Math.round((y1 - y0) * 0.025)), padX = Math.max(3, Math.round((x1 - x0) * 0.02));
+  y0 = Math.max(0, y0 - padY); y1 = Math.min(h - 1, y1 + padY);
+  x0 = Math.max(0, x0 - padX); x1 = Math.min(w - 1, x1 + padX);
+  const sx = cv.width / w, sy = cv.height / h;
+  const cx = Math.max(0, Math.round(x0 * sx)), cy = Math.max(0, Math.round(y0 * sy));
+  const cw = Math.min(cv.width - cx, Math.round((x1 - x0 + 1) * sx)), ch = Math.min(cv.height - cy, Math.round((y1 - y0 + 1) * sy));
+  if (cw < 40 || ch < 40) return cv;
+  const t = document.createElement('canvas'); t.width = cw; t.height = ch;
+  const tx = t.getContext('2d');
+  tx.fillStyle = '#fff'; tx.fillRect(0, 0, cw, ch);
+  tx.drawImage(cv, cx, cy, cw, ch, 0, 0, cw, ch);
+  return t;
+}
+
+
+/* تركيب خط من نقاط + تقاطع خطين (لكشف حدود الورقة) */
+function fitLine(pts, vertical) {
+  if (pts.length < 8) return null;
+  const pick = pts.filter((_, i) => i % Math.max(1, Math.floor(pts.length / 80)) === 0);
+  let Sx = 0, Sy = 0, Sxx = 0, Sxy = 0;
+  for (const p of pick) { const u = vertical ? p.y : p.x, v = vertical ? p.x : p.y; Sx += u; Sy += v; Sxx += u * u; Sxy += u * v; }
+  const m = pick.length;
+  let d2 = m * Sxx - Sx * Sx;
+  if (m < 6 || Math.abs(d2) < 1e-6) return null;
+  let A = (m * Sxy - Sx * Sy) / d2, B = (Sy - A * Sx) / m;
+  const res = pts.map(p => { const u = vertical ? p.y : p.x, v = vertical ? p.x : p.y; return v - (A * u + B); });
+  const keep = pts.filter((p, i) => Math.abs(res[i]) < 7);
+  if (keep.length < 8) return null;
+  Sx = Sy = Sxx = Sxy = 0;
+  for (const p of keep) { const u = vertical ? p.y : p.x, v = vertical ? p.x : p.y; Sx += u; Sy += v; Sxx += u * u; Sxy += u * v; }
+  const k = keep.length; d2 = k * Sxx - Sx * Sx;
+  if (Math.abs(d2) < 1e-6) return null;
+  A = (k * Sxy - Sx * Sy) / d2; B = (Sy - A * Sx) / k;
+  return { a: A, b: B, vertical: !!vertical };
+}
+function meet(L1, L2) {
+  const l1 = L1.vertical ? { A: 1, B: -L1.a, C: L1.b } : { A: -L1.a, B: 1, C: L1.b };
+  const l2 = L2.vertical ? { A: 1, B: -L2.a, C: L2.b } : { A: -L2.a, B: 1, C: L2.b };
+  const det = l1.A * l2.B - l2.A * l1.B;
+  if (Math.abs(det) < 1e-9) return null;
+  return { x: (l1.C * l2.B - l2.C * l1.B) / det, y: (l1.A * l2.C - l2.A * l1.C) / det };
+}
+
+/* ===== تبييض اللي برّه الورقة (الترابيزة/ورق تاني) من غير ما نقص الورقة ===== */
+function edgeLine(g, w, h, side) {
+  const pts = [];
+  const m = Math.round((side === 'L' || side === 'R' ? w : h) * 0.02);
+  const lim = side === 'L' || side === 'R' ? Math.round(w * 0.3) : Math.round(h * 0.3);
+  const step = 3;
+  if (side === 'L' || side === 'R') {
+    for (let y = Math.round(h * 0.06); y < h * 0.94; y += step) {
+      const o = y * w;
+      let bx = -1, bg = 14;
+      for (let d = 2; d < lim; d++) {
+        const x = side === 'L' ? d : w - 1 - d;
+        if (x < 3 || x > w - 4) continue;
+        const gr = Math.abs(g[o + x + 2] - g[o + x - 2]);
+        if (gr > bg) { bg = gr; bx = x; }
+      }
+      if (bx >= 0) pts.push({ x: bx, y });
+    }
+    return fitLine(pts, true);
+  }
+  for (let x = Math.round(w * 0.06); x < w * 0.94; x += step) {
+    let by = -1, bg = 14;
+    for (let d = 2; d < lim; d++) {
+      const y = side === 'T' ? d : h - 1 - d;
+      if (y < 3 || y > h - 4) continue;
+      const gr = Math.abs(g[(y + 2) * w + x] - g[(y - 2) * w + x]);
+      if (gr > bg) { bg = gr; by = y; }
+    }
+    if (by >= 0) pts.push({ x, y: by });
+  }
+  return fitLine(pts, false);
+}
+
+function maskOutsidePaper(cv) {
+  const s = grayOf(cv, 420);
+  const lines = { L: edgeLine(s.g, s.w, s.h, 'L'), R: edgeLine(s.g, s.w, s.h, 'R'), T: edgeLine(s.g, s.w, s.h, 'T'), B: edgeLine(s.g, s.w, s.h, 'B') };
+  const W = s.w, H = s.h;
+  // كل ناحية: نستخدم الخط بس لو داخل في الصورة بين ٨٠٪ و٩٩.٥٪ ومفيش حبر حقيقي برّه
+  const at = (k, mid) => {
+    const L = lines[k];
+    if (!L) return null;
+    if (k === 'L' || k === 'R') return L.a * mid + L.b;
+    return L.a * mid + L.b;
+  };
+  const inkOutside = (k, pos) => {
+    let dark = 0, tot = 0;
+    const y0 = Math.round(H * 0.05), y1 = Math.round(H * 0.95);
+    const x0 = Math.round(W * 0.05), x1 = Math.round(W * 0.95);
+    if (k === 'R') { for (let y = y0; y < y1; y += 2) for (let x = Math.round(pos) + 2; x < x1; x += 2) { tot++; if (s.g[y * W + x] < 140) dark++; } }
+    else if (k === 'L') { for (let y = y0; y < y1; y += 2) for (let x = x0; x < Math.round(pos) - 2; x += 2) { tot++; if (s.g[y * W + x] < 140) dark++; } }
+    else if (k === 'B') { for (let y = Math.round(pos) + 2; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { tot++; if (s.g[y * W + x] < 140) dark++; } }
+    else { for (let y = y0; y < Math.round(pos) - 2; y += 2) for (let x = x0; x < x1; x += 2) { tot++; if (s.g[y * W + x] < 140) dark++; } }
+    return tot < 50 ? 0 : dark / tot;
+  };
+  const ok = {};
+  for (const k of ['L', 'R', 'T', 'B']) {
+    const dim = (k === 'L' || k === 'R') ? W : H;
+    const mid = (k === 'L' || k === 'R') ? H / 2 : W / 2;
+    const pos = at(k, mid);
+    if (pos === null) { ok[k] = false; continue; }
+    const rel = (k === 'R' || k === 'B') ? pos / dim : pos / dim;
+    const inside = (k === 'R' || k === 'B') ? (rel > 0.80 && rel < 0.995) : (rel < 0.20 && rel > 0.005);
+    ok[k] = inside && inkOutside(k, pos) < 0.010;
+  }
+  if (!ok.L && !ok.R && !ok.T && !ok.B) return cv;
+  const sx = cv.width / W, sy = cv.height / H;
+  const pt = (k, mid) => {
+    const v = at(k, mid) * (k === 'L' || k === 'R' ? sx : sy);
+    return v;
+  };
+  // نبني مضلع: كل ناحية إما الخط المكتشف أو حد الصورة
+  const xl = ok.L ? pt('L', H / 2) : 0, xr = ok.R ? pt('R', H / 2) : cv.width;
+  const yt = ok.T ? pt('T', W / 2) : 0, yb = ok.B ? pt('B', W / 2) : cv.height;
+  if (xr - xl < cv.width * 0.55 || yb - yt < cv.height * 0.55) return cv;
+  const out = document.createElement('canvas'); out.width = cv.width; out.height = cv.height;
+  const o = out.getContext('2d');
+  o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height);
+  o.drawImage(cv, 0, 0);
+  o.save();
+  try { o.filter = 'blur(2px)'; } catch (e) {}
+  o.beginPath();
+  o.rect(0, 0, out.width, out.height);
+  o.moveTo(xl, yt); o.lineTo(xr, yt); o.lineTo(xr, yb); o.lineTo(xl, yb);
+  o.closePath();
+  o.fillStyle = '#fff';
+  o.fill('evenodd');
+  o.restore();
+  return out;
+}
+
+/* المعالجة الكاملة: اتجاه + ميل + ظل + قص */
+function processDoc(src) {
+  const bw = src.width || src.naturalWidth || 0, bh = src.height || src.naturalHeight || 0;
+  if (!bw || !bh) return null;
+  const cap = 1700, sc0 = Math.min(1, cap / Math.max(bw, bh));
+  const base = document.createElement('canvas');
+  base.width = Math.max(24, Math.round(bw * sc0)); base.height = Math.max(24, Math.round(bh * sc0));
+  const bx = base.getContext('2d');
+  bx.fillStyle = '#fff'; bx.fillRect(0, 0, base.width, base.height);
+  bx.drawImage(src, 0, 0, base.width, base.height);
+
+  let work = base;
+  let s = grayOf(work, 260);
+  if (lineAxis(s.g, s.w, s.h) < 1) work = rotateCanvas(work, 90);
+  work = deskewCanvas(work);
+  s = grayOf(work, 400);
+  const bp = bandPos(s.g, s.w, s.h);
+  if (bp.w > 0.45 && bp.y > 0.5) work = rotateCanvas(work, 180);
+  work = flattenCanvas(work);
+  work = trimCanvas(work);
+  work = stripDarkEdges(work);
+  /* work = maskOutsidePaper(work); */
+  return work;
+}
+
+function imgCanvasFromUrl(url) {
+  return new Promise(res => {
+    if (!url) return res(null);
+    const img = new Image();
+    img.onload = () => {
+      const cv = document.createElement('canvas');
+      cv.width = img.naturalWidth || img.width; cv.height = img.naturalHeight || img.height;
+      const cx = cv.getContext('2d');
+      cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+      cx.drawImage(img, 0, 0);
+      res(cv);
+    };
+    img.onerror = () => res(null);
+    img.src = url;
+  });
+}
+
+/* يصلّح الصور المخزنة نفسها (القديمة) — مرة واحدة لكل صورة */
+async function ensureFixed(o) {
+  const ph = (o && o.photos) || [];
+  let changed = false;
+  for (const p of ph) {
+    if (!p || !p.dataUrl || p.v2) continue;
+    try {
+      const cv = await imgCanvasFromUrl(p.dataUrl);
+      if (!cv) continue;
+      const fixed = processDoc(cv);
+      if (!fixed) continue;
+      const url = fixed.toDataURL('image/jpeg', 0.92);
+      if (url && url.length > 4000) { p.dataUrl = url; p.v2 = 1; p.w = fixed.width; p.h = fixed.height; changed = true; }
+    } catch (e) { console.warn('fix failed', e); }
+  }
+  if (changed) { try { await dbPut(o); } catch (e) { } }
+  return o;
+}
+
 async function enhancePhoto(file) {
   let bmp;
   try { bmp = await loadBitmap(file); } catch (e) { bmp = null; }
   if (!bmp) return await plainPhoto(file);
   try {
-    const bw = bmp.width || bmp.naturalWidth, bh = bmp.height || bmp.naturalHeight;
-
-    const A = 380;
-    const sc = Math.min(1, A / Math.max(bw, bh));
-    const aw = Math.max(24, Math.round(bw * sc)), ah = Math.max(24, Math.round(bh * sc));
-    const ac = document.createElement('canvas'); ac.width = aw; ac.height = ah;
-    const actx = ac.getContext('2d', { willReadFrequently: true });
-    actx.drawImage(bmp, 0, 0, aw, ah);
-    const ad = actx.getImageData(0, 0, aw, ah).data;
-    const gray = new Uint8Array(aw * ah);
-    let sum = 0;
-    for (let i = 0, p = 0; p < gray.length; i += 4, p++) {
-      const g = (ad[i] * 0.299 + ad[i + 1] * 0.587 + ad[i + 2] * 0.114) | 0;
-      gray[p] = g; sum += g;
-    }
-    const mean = sum / gray.length;
-    const thr = Math.max(70, Math.min(170, mean * 0.72));
-
-    const score = ang => {
-      const ca = Math.cos(ang * Math.PI / 180), sa = Math.sin(ang * Math.PI / 180);
-      const rows = new Int32Array(ah + Math.ceil(aw * 1.2) + 6);
-      const off = Math.ceil(aw * 0.6) + 3;
-      for (let y = 0; y < ah; y++) {
-        const rowOff = y * aw;
-        for (let x = 0; x < aw; x++) {
-          if (gray[rowOff + x] < thr) {
-            const yr = Math.round(y * ca - x * sa) + off;
-            if (yr >= 0 && yr < rows.length) rows[yr]++;
-          }
-        }
-      }
-      let s2 = 0; for (let i = 0; i < rows.length; i++) s2 += rows[i] * rows[i];
-      return s2 * (1 - Math.abs(ang) / 2200);
-    };
-    let best = 0, bestScore = -1;
-    for (let a = -90; a <= 90; a += 6) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
-    for (let a = best - 6; a <= best + 6; a += 1.5) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
-    for (let a = best - 1.5; a <= best + 1.5; a += 0.35) { const s = score(a); if (s > bestScore) { bestScore = s; best = a; } }
-
-    const rad = best * Math.PI / 180;
-    const nw = Math.round(Math.abs(bw * Math.cos(rad)) + Math.abs(bh * Math.sin(rad)));
-    const nh = Math.round(Math.abs(bh * Math.cos(rad)) + Math.abs(bw * Math.sin(rad)));
-    let rot = document.createElement('canvas'); rot.width = nw; rot.height = nh;
-    const rctx = rot.getContext('2d');
-    rctx.fillStyle = '#fff'; rctx.fillRect(0, 0, nw, nh);
-    rctx.translate(nw / 2, nh / 2); rctx.rotate(-rad);
-    rctx.drawImage(bmp, -bw / 2, -bh / 2);
-
-    const S = 300, csc = Math.min(1, S / Math.max(nw, nh));
-    const sw = Math.max(20, Math.round(nw * csc)), sh = Math.max(20, Math.round(nh * csc));
-    const small = document.createElement('canvas'); small.width = sw; small.height = sh;
-    const smctx = small.getContext('2d', { willReadFrequently: true });
-    smctx.drawImage(rot, 0, 0, sw, sh);
-    const sd = smctx.getImageData(0, 0, sw, sh).data;
-    const sg = new Uint8Array(sw * sh);
-    const hist0 = new Uint32Array(256);
-    for (let i = 0, p = 0; p < sg.length; i += 4, p++) {
-      const g = (sd[i] * 0.299 + sd[i + 1] * 0.587 + sd[i + 2] * 0.114) | 0;
-      sg[p] = g; hist0[g]++;
-    }
-    let acc = 0, paper = 255;
-    for (let i = 255; i >= 0; i--) { acc += hist0[i]; if (acc >= sw * sh * 0.25) { paper = i; break; } }
-    const cut = Math.max(70, paper * 0.72);
-    let x0 = sw, y0 = sh, x1 = 0, y1 = 0, found = 0;
-    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
-      if (sg[y * sw + x] > cut) { found++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    }
-    if (found < sw * sh * 0.2) { x0 = 0; y0 = 0; x1 = sw - 1; y1 = sh - 1; }
-    const ex = Math.round((x1 - x0) * 0.004), ey = Math.round((y1 - y0) * 0.004);
-    const bx0 = Math.max(0, Math.min(x0 + ex, x1)), by0 = Math.max(0, Math.min(y0 + ey, y1));
-    const bx1 = Math.min(sw - 1, Math.max(x1 - ex, x0)), by1 = Math.min(sh - 1, Math.max(y1 - ey, y0));
-    const srcX = Math.max(0, bx0 / csc), srcY = Math.max(0, by0 / csc);
-    const srcW = Math.min(nw - srcX, Math.max(16, (bx1 - bx0) / csc)), srcH = Math.min(nh - srcY, Math.max(16, (by1 - by0) / csc));
-
-    const OUT = 2800;
-    const osc = Math.min(1, OUT / Math.max(srcW, srcH));
-    const fw = Math.max(24, Math.round(srcW * osc)), fh = Math.max(24, Math.round(srcH * osc));
-    const out = document.createElement('canvas'); out.width = fw; out.height = fh;
-    const octx = out.getContext('2d', { willReadFrequently: true });
-    octx.drawImage(rot, srcX, srcY, srcW, srcH, 0, 0, fw, fh);
-    const id = octx.getImageData(0, 0, fw, fh);
-    const px = id.data;
-    const N = fw * fh;
-    /* توازن أبيض: نخلي الورقة متعادلة اللون */
-    let wr = 0, wg = 0, wb = 0, wn = 0;
-    for (let i2 = 0; i2 < px.length; i2 += 4) {
-      const l = px[i2] * 0.299 + px[i2 + 1] * 0.587 + px[i2 + 2] * 0.114;
-      if (l > 185) { wr += px[i2]; wg += px[i2 + 1]; wb += px[i2 + 2]; wn++; }
-    }
-    let kr = 1, kg = 1, kb = 1;
-    if (wn > 60) {
-      const mr = wr / wn, mg = wg / wn, mb = wb / wn;
-      const mid = (mr + mg + mb) / 3;
-      const cl = v => Math.min(1.5, Math.max(0.66, v));
-      kr = cl(mid / Math.max(1, mr)); kg = cl(mid / Math.max(1, mg)); kb = cl(mid / Math.max(1, mb));
-    }
-    const g1 = new Float32Array(N);
-    for (let i2 = 0, p2 = 0; p2 < N; i2 += 4, p2++) {
-      const v = px[i2] * kr * 0.299 + px[i2 + 1] * kg * 0.587 + px[i2 + 2] * kb * 0.114;
-      g1[p2] = v < 0 ? 0 : v > 255 ? 255 : v;
-    }
-    /* خلفية محلية ناعمة — تفتيح الظل من غير تضخيم النويز */
-    const ii = new Float64Array((fw + 1) * (fh + 1));
-    for (let y = 0; y < fh; y++) {
-      let rowSum = 0;
-      for (let x = 0; x < fw; x++) {
-        rowSum += g1[y * fw + x];
-        ii[(y + 1) * (fw + 1) + (x + 1)] = ii[y * (fw + 1) + (x + 1)] + rowSum;
-      }
-    }
-    const rad2 = Math.max(8, Math.round(Math.min(fw, fh) / 14));
-    const bgA = new Float32Array(N);
-    for (let y = 0; y < fh; y++) {
-      const ya = Math.max(0, y - rad2), yb = Math.min(fh - 1, y + rad2);
-      for (let x = 0; x < fw; x++) {
-        const xa = Math.max(0, x - rad2), xb = Math.min(fw - 1, x + rad2);
-        const A2 = ii[yb * (fw + 1) + (xb + 1)] - ii[ya * (fw + 1) + (xb + 1)] - ii[yb * (fw + 1) + xa] + ii[ya * (fw + 1) + xa];
-        bgA[y * fw + x] = A2 / ((xb - xa + 1) * (yb - ya + 1));
-      }
-    }
-    /* مستوى الورقة = النسبة العليا من السطوع */
-    const histP = new Uint32Array(256);
-    for (let p2 = 0; p2 < N; p2++) histP[Math.min(255, Math.max(0, bgA[p2] | 0))]++;
-    let accP = 0, paperLvl = 235;
-    for (let v = 255; v >= 0; v--) { accP += histP[v]; if (accP >= N * 0.30) { paperLvl = v; break; } }
-    const floor = Math.max(90, paperLvl * 0.82);
-    const flat = new Float32Array(N);
-    for (let p2 = 0; p2 < N; p2++) {
-      const den = Math.max(bgA[p2], floor);
-      flat[p2] = Math.min(255, 255 * (g1[p2] / den));
-    }
-    /* مستويات معتدلة + سطوع + تباين خفيف */
-    const hist = new Uint32Array(256);
-    for (let p2 = 0; p2 < N; p2++) hist[Math.min(255, Math.max(0, flat[p2] | 0))]++;
-    const pct = q => { let a = 0, i3 = 0; for (; i3 < 256; i3++) { a += hist[i3]; if (a >= N * q) break; } return i3; };
-    const lo = Math.min(pct(0.02), 110), hi = Math.max(pct(0.88), lo + 30);
-    const grey = new Float32Array(N);
-    for (let p2 = 0; p2 < N; p2++) {
-      let v = (flat[p2] - lo) / (hi - lo);
-      v = v < 0 ? 0 : v > 1 ? 1 : v;
-      v = Math.pow(v, 0.96);
-      v = 0.5 + (v - 0.5) * 1.08;
-      v = v < 0 ? 0 : v > 1 ? 1 : v;
-      grey[p2] = v * 252;
-    }
-    /* unsharp خفيف */
-    const sharp = new Float32Array(N);
-    const AMT = 0.35;
-    for (let y = 0; y < fh; y++) {
-      for (let x = 0; x < fw; x++) {
-        const p2 = y * fw + x;
-        let sum = 0, n = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          const yy = y + dy; if (yy < 0 || yy >= fh) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            const xx = x + dx; if (xx < 0 || xx >= fw) continue;
-            sum += grey[yy * fw + xx]; n++;
-          }
-        }
-        const blur = sum / n;
-        let v = grey[p2] + AMT * (grey[p2] - blur);
-        sharp[p2] = v < 0 ? 0 : v > 255 ? 255 : v;
-      }
-    }
-    for (let p = 0, i = 0; p < N; p++, i += 4) {
-      const g = Math.round(sharp[p]);
-      px[i] = px[i + 1] = px[i + 2] = g; px[i + 3] = 255;
-    }
-    octx.putImageData(id, 0, 0);
-
-    const gstat = cv => {
-      const sw0 = 240, sc0 = Math.min(1, sw0 / Math.max(cv.width, cv.height));
-      const w0 = Math.max(20, Math.round(cv.width * sc0)), h0 = Math.max(20, Math.round(cv.height * sc0));
-      const t = document.createElement('canvas'); t.width = w0; t.height = h0;
-      const tx = t.getContext('2d', { willReadFrequently: true });
-      tx.drawImage(cv, 0, 0, w0, h0);
-      const dd = tx.getImageData(0, 0, w0, h0).data;
-      const rows = new Float64Array(h0);
-      let tot = 0;
-      for (let y = 0; y < h0; y++) {
-        let sm = 0;
-        for (let x = 0; x < w0; x++) { const i = (y * w0 + x) * 4; sm += dd[i]; }
-        rows[y] = sm / w0; tot += rows[y];
-      }
-      const mean0 = tot / h0;
-      const cnt = (a, b2) => { let n = 0; for (let y = Math.floor(a); y < Math.floor(b2); y++) if (rows[y] < mean0 - 45) n++; return n; };
-      return { top: cnt(0, h0 * 0.28), bottom: cnt(h0 * 0.72, h0) };
-    };
-    let tx0 = 0, ty0 = 0, tx1 = fw - 1, ty1 = fh - 1;
-    const rowWhite = y => { let c = 0; for (let x = 0; x < fw; x++) if (px[(y * fw + x) * 4] > 250) c++; return c > fw * 0.995; };
-    const colWhite = x => { let c = 0; for (let y = 0; y < fh; y++) if (px[(y * fw + x) * 4] > 250) c++; return c > fh * 0.995; };
-    while (ty0 < fh * 0.08 && rowWhite(ty0)) ty0++;
-    while (ty1 > fh * 0.92 && rowWhite(ty1)) ty1--;
-    while (tx0 < fw * 0.08 && colWhite(tx0)) tx0++;
-    while (tx1 > fw * 0.92 && colWhite(tx1)) tx1--;
-    let trimmed = out;
-    if (tx0 || ty0 || tx1 < fw - 1 || ty1 < fh - 1) {
-      const tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;
-      if (tw > fw * 0.6 && th > fh * 0.6) {
-        const tc = document.createElement('canvas'); tc.width = tw; tc.height = th;
-        tc.getContext('2d').drawImage(out, tx0, ty0, tw, th, 0, 0, tw, th);
-        trimmed = tc;
-      }
-    }
-
-    const st0 = gstat(trimmed);
-    let final = trimmed;
-    if (st0.bottom > st0.top * 1.4 + 1) {
-      const flipc = document.createElement('canvas'); flipc.width = trimmed.width; flipc.height = trimmed.height;
-      const fx = flipc.getContext('2d');
-      fx.translate(fw / 2, fh / 2); fx.rotate(Math.PI);
-      fx.drawImage(trimmed, -trimmed.width / 2, -trimmed.height / 2);
-      final = flipc;
-    }
-    return final.toDataURL('image/jpeg', 0.92);
+    const cv = processDoc(bmp);
+    if (!cv) return await plainPhoto(file);
+    return { url: cv.toDataURL('image/jpeg', 0.92), w: cv.width, h: cv.height };
   } catch (e) {
     console.warn('enhance failed', e);
     return await plainPhoto(file);
   }
 }
+
 
 function plainPhoto(file) {
   return new Promise(res => {
@@ -966,9 +1228,9 @@ function plainPhoto(file) {
       const cv = document.createElement('canvas');
       cv.width = Math.round(img.width * sc); cv.height = Math.round(img.height * sc);
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-      res(cv.toDataURL('image/jpeg', 0.85));
+      res({ url: cv.toDataURL('image/jpeg', 0.85), w: cv.width, h: cv.height });
     };
-    img.onerror = () => res('');
+    img.onerror = () => res(null);
     img.src = URL.createObjectURL(file);
   });
 }
