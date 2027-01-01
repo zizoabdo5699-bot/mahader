@@ -279,7 +279,13 @@ function renderOrderBody() {
   $('#photoInput').onchange = addPhotos;
   $('#camInput').onchange = addPhotos;
   const camB = $('#camBtn'), galB = $('#galBtn');
-  if (camB) camB.onclick = () => $('#camInput').click();
+  if (camB) camB.onclick = () => {
+    if (window.openScanner) {
+      Promise.resolve(window.openScanner(cv => { addScannedPhoto(cv); }))
+        .then(ok => { if (!ok) $('#camInput').click(); })
+        .catch(() => $('#camInput').click());
+    } else $('#camInput').click();
+  };
   if (galB) galB.onclick = () => $('#photoInput').click();
   renderPhotos();
   const flag = $('#saveflag'); if (flag) flag.textContent = 'اتحفظ ✓';
@@ -1203,6 +1209,26 @@ async function ensureFixed(o) {
   }
   if (changed) { try { await dbPut(o); } catch (e) { } }
   return o;
+}
+
+/* صورة جاية من كاميرا الماسح بعد تصحيح المنظور */
+async function addScannedPhoto(cv) {
+  const o = cur;
+  if (!o || !cv) return;
+  try {
+    busy(true, 'بيظبط الصورة…');
+    const orig = cv.toDataURL('image/jpeg', 0.92);
+    let fixed = null;
+    try { fixed = processDoc(cv); } catch (e) { console.warn('scan process failed', e); }
+    const use = fixed || cv;
+    o.photos.push({ id: uid(), dataUrl: use.toDataURL('image/jpeg', 0.92), orig,
+      at: new Date().toISOString(), w: use.width, h: use.height, v2: 1 });
+    try { await saveNow(); }
+    catch (e) { o.photos.forEach(p => { if (p.orig) delete p.orig; }); await saveNow(); }
+    renderOrderBody();
+    toast('اتضافت صورة واتظبطت');
+  } catch (err) { console.warn('scan add failed', err); toast('في صورة مش اتظبطت'); }
+  finally { busy(false); }
 }
 
 async function enhancePhoto(file) {
