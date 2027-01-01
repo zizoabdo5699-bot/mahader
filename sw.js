@@ -1,5 +1,5 @@
-const CACHE = 'mahader-v10';
-const FILES = ['./', './index.html', './styles.css', './app.js', './fonts.css', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'mahader-v11';
+const FILES = ['./', './index.html', './styles.css', './app.js', './scancam.js', './fonts.css', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(
     caches.open(CACHE)
